@@ -1,0 +1,11 @@
+# Python's private environment and leftovers (run_simulation.bat sets these up by itself)
+.venv/
+__pycache__/
+
+# Saved worlds: big, and they only work with the version that made them
+*.sav
+
+# Live progress pages and logs: only useful while a run is going (logs can contain folder names)
+live_seed*.html
+run_log_*.txt
+*.log
