@@ -49,6 +49,18 @@ Trade, sounds, and meat that goes bad.
 - **Old saves:** worlds saved by v0.02 can't be continued (the brains have new senses
   and outputs).
 
+### Names (2026-12-22)
+- **Old Polish names.** Villagers now have real Slavic names from medieval Poland, such as
+  Mieszko, Dobrogost, Świętosława and Rzepicha, instead of random syllables: 171 for men and
+  128 for women, in `village/names.py`. Checked against Polish Wikipedia's lists of Slavic
+  names, which also hold some later names made in the same style; six more, such as Wanda and
+  Rzepicha, were added.
+- **Nobody shares a name any more.** If a list runs out, names come back with a number, like
+  kings: Mieszko II.
+- **Nothing else changes.** The same seed gives the same history as before the new names, with
+  the same people under different names (checked on 3 worlds). A world saved earlier keeps its
+  old names; only children born after resuming it get new ones.
+
 ### Faster (2026-12-22)
 
 Same rules, same learning, several times faster.

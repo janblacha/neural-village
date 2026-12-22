@@ -11,6 +11,7 @@ import pickle
 
 import numpy as np
 
+from . import names
 from .brain import Brains
 
 VILLAGE, BUSHES, FOREST = 0, 1, 2
@@ -85,10 +86,6 @@ def describe_offer(row):
     def part(m, b):
         return f"{m:g} meat" if m else (f"{b:g} {'berry' if b == 1 else 'berries'}" if b else "nothing")
     return f"{part(row[0], row[1])} for {part(row[2], row[3])}"
-
-SYLLABLES = ["ka", "lo", "mi", "ra", "tu", "en", "sa", "vo", "ni", "da", "ul", "ber",
-             "ta", "go", "li", "an", "ru", "ze", "ma", "ko", "ya", "fi", "on", "el"]
-
 
 
 def clip(x, lo, hi):
@@ -271,9 +268,11 @@ class Village:
         return h + h * h
 
     # ============================================================== people
-    def _name(self):
-        n = self.rng.integers(2, 4)
-        return "".join(self.rng.choice(SYLLABLES, n)).capitalize()
+    def _name(self, sex):
+        # (names used to be 2 or 3 random syllables out of 24. The same dice are still rolled, so
+        # that changing the names doesn't change anybody's luck.)
+        a, b = self.rng.choice(24, self.rng.integers(2, 4))[:2]
+        return names.pick(sex == 0, int(a) * 24 + int(b), {p["name"] for p in self.people})
 
     def _spawn(self, sex, age_ticks, mother, father, gen, energy_frac, loc, curiosity):
         free = np.nonzero(~self.alive)[0]
@@ -317,7 +316,7 @@ class Village:
             if par >= 0:
                 self.impression[par, s] = h_new   # parents learn of the birth
         self.brains.new_brain(s)
-        rec = dict(pid=pid, name=self._name(), sex="F" if sex == 0 else "M", gen=gen,
+        rec = dict(pid=pid, name=self._name(sex), sex="F" if sex == 0 else "M", gen=gen,
                    born=self.tick - age_ticks, died=None, cause=None, age_at_death=None,
                    mother=int(self.mother_pid[s]), father=int(self.father_pid[s]),
                    children=[], adult_children=0, berries=0.0, meat=0.0, hunts=0,

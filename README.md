@@ -164,6 +164,7 @@ about 15 seconds later, while the code is translated.
 | `village/world.py` | the world: places, bodies, food, births, deaths, senses |
 | `village/brain.py` | the brains: the neural networks and how they learn |
 | `village/fast.py` | the fast version of the same brains (see Speed) |
+| `village/names.py` | the villagers' names: real ones from medieval Poland. Add your own here |
 | `village/report.py` | builds the HTML report |
 | `village/live.py` | builds the live progress page |
 | `tools/` | scripts used to test the simulation (checks of each rule, test-world runs and comparisons) |
