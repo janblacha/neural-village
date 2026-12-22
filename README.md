@@ -168,4 +168,4 @@ about 15 seconds later, while the code is translated.
 | `village/report.py` | builds the HTML report |
 | `village/live.py` | builds the live progress page |
 | `tools/` | scripts used to test the simulation (checks of each rule, test-world runs and comparisons) |
-| `results/` | reports, raw data and saved worlds from your runs |
+| `results/` | reports, raw data and saved worlds from your runs. Made on your computer, not part of the repository |

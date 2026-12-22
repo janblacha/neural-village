@@ -133,7 +133,8 @@ people alive in year 30).
 | Years with 5+ people starving | 0 | 0 | 0 | 0 | 0 | 0 |
 
 "All off" is the new code with trade, sounds and meat spoiling switched off. The
-results and the scripts that made them are in `results/tests v0.03 (30 years)` and `tools`.
+results and the scripts that made them are in `results/tests v0.03 (30 years)` (only on the
+computer that ran them) and `tools`.
 
 - **Trade and sounds together help most:** 230 alive against 134 with both off, and
   starvation down from 70 to 27, mostly among teenagers and adults. Each one alone helps
