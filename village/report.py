@@ -10,13 +10,16 @@ import os
 import numpy as np
 
 from . import VERSION
-from .world import (ACTION_NAMES, REST, GO_VILLAGE, GO_BUSHES, GO_FOREST, FORAGE, EAT, FEED, PLANT, N_ACT,
-                    AUDIENCES, CONTEXTS, REACTIONS, sense_names, branch_sizes, offer_table, describe_offer)
+from .history_view import history_panel
+from .prediction import PHASES, ERROR_FIELDS, summary
+from .world import (ACTION_NAMES, REST, GO_VILLAGE, GO_BUSHES, GO_FOREST, GO_MINE, DIG, FORAGE, EAT, FEED, PLANT,
+                    CHOP, QUARRY, BUILD, REPAIR, PUT, TAKE, N_ACT, AUDIENCES, CONTEXTS, REACTIONS,
+                    sense_names, branch_sizes, offer_table, describe_offer)
 
 E = html.escape
 W, H = 760, 270
 ML, MR, MT, MB = 52, 120, 14, 34
-SERIES = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)", "var(--s5)"]
+SERIES = [f"var(--s{i})" for i in range(1, 7)]
 
 
 # =================================================================== helpers
@@ -171,9 +174,12 @@ def column_chart(title, subtitle, cats, series, stacked=False, y_fmt=lambda v: f
         s.append(f"<text class='tick' x='{ML - 8}' y='{Y(t) + 4:.1f}' text-anchor='end'>{E(y_fmt(t))}</text>")
     band = pw / len(cats)
     k = len(series)
+    # with many columns only every 2nd, 3rd... is named, so the names don't run into each other
+    every = max(1, math.ceil((max(len(str(c)) for c in cats) * 6.5 + 8) / band))
     for j, c in enumerate(cats):
         cx = ML + band * (j + 0.5)
-        s.append(f"<text class='tick' x='{cx:.1f}' y='{MT + ph + 18}' text-anchor='middle'>{E(str(c))}</text>")
+        if j % every == 0:
+            s.append(f"<text class='tick' x='{cx:.1f}' y='{MT + ph + 18}' text-anchor='middle'>{E(str(c))}</text>")
         lines = [f"{x_label}{c}"] + [f"{n}: {tip_fmt(ys[j])}" for n, ys in series]
         tip = E(json.dumps(lines))
         if stacked:
@@ -215,21 +221,59 @@ def column_chart(title, subtitle, cats, series, stacked=False, y_fmt=lambda v: f
 
 
 def trade_type(row):
-    """'swap' (meat for berries or the other way), 'gift' (one side gives nothing) or 'same' (like for like)."""
-    gm, gb, km, kb = row
-    if gm + gb == 0 or km + kb == 0:
+    """'gift' (one side gives nothing), 'gold' (gold for food or food for gold), 'swap' (meat for
+    berries or the other way) or 'same' (like for like)."""
+    gm, gb, gg, km, kb, kg = row
+    if gm + gb + gg == 0 or km + kb + kg == 0:
         return "gift"
+    if (gg > 0) != (kg > 0):
+        return "gold"
     return "same" if (gm > 0) == (km > 0) else "swap"
 
 
 TRADE_TYPES = [("swap", "Meat for berries, or berries for meat"),
                ("gift", "One-sided: a gift, or a request that was granted"),
-               ("same", "Like for like (meat for meat, berries for berries)")]
+               ("same", "Like for like (such as berries for berries)"),
+               ("gold", "Gold for food, or food for gold")]
 
 
 def tile(label, value, note=""):
     n = f"<div class='tnote'>{E(note)}</div>" if note else ""
     return f"<div class='tile'><div class='tlabel'>{E(label)}</div><div class='tval'>{E(value)}</div>{n}</div>"
+
+
+def thinking_panel(v):
+    a = summary(v.year_log, v.TPY)
+    def share(value):
+        return "–" if value is None else f"{100 * value:.2f}%"
+    measures = [
+        ["Planning changed the choice", share(a["changed_share"]), f'{a["changed"]:,} of {a["decisions"]:,} decisions'],
+        ["Decisions using planning", f'{a["planned"]:,}', 'Excludes copying and exploration'],
+        ["Mean search depth", fmt_num(a["average_depth"], 2), "Longest path per decision, in turns"],
+        ["Mean confidence", share(a["confidence"]), "Reliability of first steps considered"],
+        ["Net meals per food trip", fmt_num(a["meals_per_trip"], 3), f'{a["food_trips"]:,} completed trips'],
+        ["Repeated travel", share(a["loop_share"]), f'{a["loop_turns"]:,} turns from the fourth crossing onwards'],
+        ["Skipped meals when hungry", share(a["skipped_share"]),
+         f'{a["eat_skipped"]:,} of {a["eat_available"]:,} opportunities'],
+        ["Starvation deaths", fmt_num(a["starvation_per_1000"], 1), "Per 1,000 person-years, all ages"]]
+    panel = (f'<p><b>Phase {v.brains.phase} · {PHASES[v.brains.phase]}</b></p>'
+             + table(["Measure", "Result", "Coverage"], measures)
+             + '<p>Food trips start at home, include gathering or hunting away and end on return. '
+               'Net meals include changes in reserves, stomach and bag, including trades and spoilage. '
+               'Repeated travel counts consecutive crossings back and forth between the same two places. '
+               'Skipped meals count other choices, including feeding a child, when eating was legal '
+               'before trade with at least half a meal and 50% hunger.</p>')
+    if v.brains.model is not None:
+        rows = []
+        for label, group in zip(("Under 10", f"10 to under {v.cfg.ADULT_AGE}", "Adults"), a["by_age"]):
+            rows.append([label, fmt_num(group["samples"]), share(group["destination_accuracy"]),
+                         *(fmt_num(group["mae"][name], 4) for name in ERROR_FIELDS)])
+        panel += ('<h3>One-turn forecasts by age</h3><p>Each forecast is checked against the next '
+                  'observation before learning from it. Destination shows the share correct. Other columns '
+                  'show mean absolute error in normalized senses, so smaller is better. A dash means no samples.</p>'
+                  + table(["Age", "Forecasts", "Destination", "Bag", "Reserves", "Stomach", "Cold",
+                           "Child discomfort"], rows))
+    return panel
 
 
 # ==================================================================== report
@@ -264,9 +308,7 @@ def write_report(v, cfg, out_dir):
                 and abs(w["born"] - m["born"]) < 15 * TPY and not kin)
 
     can_continue = any(could_pair(w, m) for w in alive_end for m in alive_end)
-    survived = len(alive_end) > 0 and can_continue
 
-    goal_met = survived and len(raised) >= 3 and len(full_lives) >= 1
     food_total = sum(y["berries"] + y["meat"] + y.get("harvested", 0.0) for y in ylog)
     garden_share = sum(y.get("harvested", 0.0) for y in ylog) / max(food_total, 1e-9)
     offers = offer_table(cfg)
@@ -274,25 +316,43 @@ def write_report(v, cfg, out_dir):
     SN = list(cfg.SOUND_NAMES[:NS])
     n_trades = sum(y.get("trades", 0) for y in ylog)
     fam_trades = sum(y.get("trade_family", 0) for y in ylog)
+    deals = np.sum([y["trade_kinds"] for y in ylog], axis=0) if ylog else np.zeros(len(offers))   # by offer
+    asked = np.sum([y["offers_made"] for y in ylog], axis=0) if ylog else np.zeros(len(offers))
+    kind_of = [trade_type(r) for r in offers]
+    n_gold_deals = int(sum(n for n, k in zip(deals, kind_of) if k == "gold"))
+    gold_mined = sum(y["gold_mined"] for y in ylog)
+    put_in, taken = sum(sum(y["granary_in"]) for y in ylog), sum(sum(y["granary_out"]) for y in ylog)
 
     # ------------------------------------------------------------- verdict
-    if goal_met:
-        verdict = (f"<div class='verdict good'><span class='icon'>&#10003;</span><div><b>Goal met.</b> "
-                   f"{len(raised)} village-born children grew up to adulthood, {len(full_lives)} villagers "
-                   f"lived a full life, and the village was still alive after {years_run} years "
-                   f"({gens} generations).</div></div>")
+    # Two things: do villagers still act sensibly (if not, their brains are at fault), and what became
+    # of the village. A village that dies out is a result, not a failure.
+    lived = f"{len(raised)} children born here grew up and {len(full_lives)} people reached 60, over {gens} generations"
+    if not alive_end:
+        fate = f"<b>The village died out</b> in year {years_run}. Before that, {lived}."
+    elif not can_continue:
+        fate = (f"<b>The village is dying out.</b> {len(alive_end)} {'person is' if len(alive_end) == 1 else 'people are'} "
+                f"left, and no two of them could have children together. So far, {lived}.")
     else:
-        why = []
-        if not alive_end:
-            why.append(f"the village died out in year {years_run}")
-        elif not can_continue:
-            why.append(f"the village is dying out: the {len(alive_end)} people left can no longer have children")
-        if len(raised) < 3:
-            why.append(f"only {len(raised)} children reached adulthood")
-        if not full_lives:
-            why.append("nobody lived a full life")
-        verdict = (f"<div class='verdict bad'><span class='icon'>&#10007;</span><div><b>Goal not met:</b> "
-                   f"{E(', '.join(why))}.</div></div>")
+        fate = f"<b>The village is alive</b> after {years_run} years, with {len(alive_end)} people. So far, {lived}."
+    # (the first two years don't count: the founders start out knowing nothing)
+    later = ylog[2:]
+    turns = sum(sum(y["where"]) for y in later)
+    famished = sum(y.get("famished_with_food", 0) for y in later) / max(turns, 1)
+    past5 = [p for p in starved if p["age_at_death"] >= cfg.WALK_AGE and p["died"] >= 2 * TPY]
+    with_food = [p for p in past5 if p.get("food_left", [0])[0] >= 0.5]
+    # sensible: hardly any time spent badly hungry while carrying food, and few people starving that way.
+    # (In 8 test villages without granary or mine: 0.5 of 1,000 turns, and 0.1 deaths per 100 people a year.)
+    fine = famished < 0.002 and len(with_food) <= max(1, 0.005 * sum(y["population"] for y in later))
+    sense = (f"They spent {1000 * famished:.1f} of every 1,000 turns badly hungry while carrying food. "
+             + (f"{len(past5)} {'person' if len(past5) == 1 else 'people'} over {cfg.WALK_AGE} starved, "
+                f"{len(with_food)} of them with food still in their bag."
+                if past5 else f"Nobody over {cfg.WALK_AGE} starved.")
+             + " (Years 1 and 2 don't count: the founders start out knowing nothing.)")
+    if len(ylog) <= 2:
+        fine, sense = True, "Too early to say: the founders start out knowing nothing."
+    verdict = (f"<div class='verdict'><div>{fate}</div></div>"
+               f"<div class='verdict {'' if len(ylog) <= 2 else 'good' if fine else 'bad'}'><span class='icon'>{'' if len(ylog) <= 2 else '&#10003;' if fine else '&#10007;'}</span>"
+               f"<div><b>{'' if len(ylog) <= 2 else 'They act sensibly.' if fine else 'Something is wrong with how they act.'}</b> {sense}</div></div>")
 
     tiles = "".join([
         tile("Years simulated", fmt_num(years_run)),
@@ -303,7 +363,12 @@ def write_report(v, cfg, out_dir):
         tile("Starved", fmt_num(len(starved)), f"{len(starved_kids)} children, {len(starved) - len(starved_kids)} adults"),
         tile("Generations", fmt_num(gens)),
         tile("Food from gardens", pct(garden_share), "of everything brought home"),
+        tile("Houses standing", fmt_num(ylog[-1]["houses"] if ylog else 0), "at the end"),
+        tile("Houses built", fmt_num(sum(y["houses_built"] for y in ylog)),
+             f'{sum(y["repairs"] for y in ylog):,} repairs'),
         tile("Trades", fmt_num(n_trades), f"{pct(fam_trades / n_trades)} between family" if n_trades else "nobody ever traded"),
+        *([tile("Meals put in the granary", fmt_num(put_in), f"{fmt_num(taken)} taken out")] if cfg.GRANARY else []),
+        *([tile("Gold mined", fmt_num(gold_mined), f"{fmt_num(n_gold_deals)} deals of gold for food")] if cfg.GOLD_MINE else []),
         tile("Alive at the end", fmt_num(len(alive_end)), f"peak {peak}"),
     ])
 
@@ -380,6 +445,22 @@ def write_report(v, cfg, out_dir):
         hl.append(f"<b>Most common deal:</b> {E(describe_offer(offers[k]))}, {fmt_num(kinds[k])} times.")
     elif "trades" in (ylog[0] if ylog else {}):
         hl.append("<b>Trade:</b> no offer was ever accepted.")
+    def when(t):
+        return f"day {t // cfg.TICKS_PER_DAY + 1} (year {t // TPY + 1})"
+
+    if cfg.GRANARY and put_in > 0:
+        p = max(people, key=lambda p: p["granary_in"] - p["granary_out"])
+        q = max(people, key=lambda p: p["granary_out"] - p["granary_in"])
+        hl.append(f"<b>Most generous to the granary:</b> {E(p['name'])} put in "
+                  f"{fmt_num(p['granary_in'] - p['granary_out'])} more meals than they took out.")
+        hl.append(f"<b>Took the most:</b> {E(q['name'])} took out {fmt_num(q['granary_out'] - q['granary_in'])} "
+                  f"more meals than they put in.")
+    if cfg.GOLD_MINE and gold_mined > 0:
+        p = max(people, key=lambda p: p["gold_mined"])
+        hl.append(f"<b>Busiest miner:</b> {E(p['name'])} dug up {fmt_num(p['gold_mined'])} gold.")
+        p = max(people, key=lambda p: p["gold"])
+        hl.append(f"<b>Richest:</b> {E(p['name'])}, who {'had' if p['died'] is None else 'died with'} "
+                  f"{fmt_num(p['gold'])} gold.")
     said = [sum(sum(y["sounds"][j]) for y in ylog if "sounds" in y) for j in range(NS)]
     if sum(said):
         j = max(range(NS), key=lambda j: said[j])
@@ -407,10 +488,13 @@ def write_report(v, cfg, out_dir):
             return sum(e["actions"][a] for e in g for a in ids) / max(tot, 1)
 
         ser = [("Resting", [share(g, [REST]) for g in groups]),
-               ("Walking", [share(g, [GO_VILLAGE, GO_BUSHES, GO_FOREST]) for g in groups]),
-               ("Gathering, hunting or harvesting", [share(g, [FORAGE]) for g in groups]),
+               ("Walking", [share(g, [GO_VILLAGE, GO_BUSHES, GO_FOREST, GO_MINE]) for g in groups]),
+               ("Gathering, hunting, harvesting or digging gold" if cfg.GOLD_MINE else "Gathering, hunting or harvesting",
+                [share(g, [FORAGE, DIG]) for g in groups]),
                ("Eating or feeding", [share(g, [EAT, FEED]) for g in groups]),
-               ("Planting", [share(g, [PLANT]) for g in groups])]
+               ("Materials and houses", [share(g, [CHOP, QUARRY, BUILD, REPAIR]) for g in groups]),
+               ("Planting or using the granary" if cfg.GRANARY else "Planting",
+                [share(g, [PLANT, PUT, TAKE]) for g in groups])]
         charts.append(column_chart(
             "Learning from scratch: what the founders did in their first 120 days",
             "Share of all decisions in each 10-day period. At first the brains are random, so every option "
@@ -428,8 +512,7 @@ def write_report(v, cfg, out_dir):
             ref=(8 * 0.13, "daily need"), tip_fmt=lambda v: fmt_num(v, 2), y_fmt=dec))
         charts.append(line_chart(
             "Learning from scratch: average hunger",
-            "0% = full, 100% = starving. An empty stomach alone is 50%. Hunger is the only thing that pushes "
-            "them; it rises until they work out how to eat.",
+            f"0% = full, 100% = starving. An empty stomach alone is {pct(cfg.HUNGER_FROM_STOMACH)}.",
             dx, [("Hunger", hunger)], x_label="Day", y_max=1.0, y_fmt=pct, tip_fmt=pct))
 
     if xs:
@@ -481,14 +564,45 @@ def write_report(v, cfg, out_dir):
                  ("Women", [rate(y.get("kills_f", 0), y.get("hunt_ticks_f", 0)) for y in ylog])],
             y_max=1.0, y_fmt=pct, tip_fmt=pct))
 
+        charts.append(line_chart(
+            "Shelter and cold",
+            "Sheltered counts time with access to a house, even a worn one. Cold rises as houses wear out. "
+            "Both lines average across all villagers and turns of each year.",
+            xs, [("Sheltered", [y["sheltered"] for y in ylog]), ("Cold", [y["cold"] for y in ylog])],
+            y_max=1.0, y_fmt=pct, tip_fmt=pct))
+        charts.append(line_chart(
+            "Construction and upkeep",
+            "Each year’s building work and losses from wear. Houses also disappear when their owner dies.",
+            xs, [("Built", [y["houses_built"] for y in ylog]), ("Repairs", [y["repairs"] for y in ylog]),
+                 ("Collapsed", [y["collapsed"] for y in ylog])]))
+        if cfg.GRANARY:
+            charts.append(line_chart(
+                "Food in the granary",
+                "Average number of meals lying in the granary in each year. Food in it never goes bad, and anyone in "
+                "the village can take it.",
+                xs, [("Meat", [y["granary_level"][0] for y in ylog]), ("Berries", [y["granary_level"][1] for y in ylog])],
+                tip_fmt=lambda v: fmt_num(v, 1), y_fmt=dec))
+            charts.append(line_chart(
+                "Using the granary",
+                "Meals put in per villager per day. About as much is taken out again.",
+                xs, [("Put in", [sum(y["granary_in"]) / p / cfg.DAYS_PER_YEAR for y, p in zip(ylog, per_head)])],
+                tip_fmt=lambda v: fmt_num(v, 2), y_fmt=dec))
+        if cfg.GOLD_MINE:
+            charts.append(line_chart(
+                "Gold",
+                "Gold dug up per villager per year. It can't be eaten and does nothing by itself.",
+                xs, [("Gold mined", [y["gold_mined"] / p for y, p in zip(ylog, per_head)])],
+                tip_fmt=lambda v: fmt_num(v, 1), y_fmt=dec))
+
         if "trade_kinds" in ylog[0]:
-            types = [trade_type(r) for r in offers]
+            types = kind_of
+            shown = [t for t in TRADE_TYPES if t[0] != "gold" or cfg.GOLD_MINE]
             charts.append(line_chart(
                 "Trading",
                 "Trades per villager per year, by kind. A trade happens only when someone makes an offer and the "
                 "person it was made to accepts it on their next turn.",
                 xs, [(label, [sum(n for n, t in zip(y["trade_kinds"], types) if t == key) / p
-                              for y, p in zip(ylog, per_head)]) for key, label in TRADE_TYPES],
+                              for y, p in zip(ylog, per_head)]) for key, label in shown],
                 tip_fmt=lambda v: fmt_num(v, 1), y_fmt=dec))
         if "sounds" in ylog[0] and NS:
             charts.append(line_chart(
@@ -505,11 +619,13 @@ def write_report(v, cfg, out_dir):
             "Where people spent their time",
             "Share of waking time (everyone aged 5+) spent in each place.",
             xs, [("Village", [share_where(y, 0) for y in ylog]), ("Bushes", [share_where(y, 1) for y in ylog]),
-                 ("Forest", [share_where(y, 2) for y in ylog])], y_max=1.0, y_fmt=pct, tip_fmt=pct))
+                 ("Forest", [share_where(y, 2) for y in ylog])]
+            + ([("Gold mine", [share_where(y, 3) for y in ylog])] if cfg.GOLD_MINE else []),
+            y_max=1.0, y_fmt=pct, tip_fmt=pct))
 
         charts.append(line_chart(
             "Hunger",
-            "Average hunger feeling of adults and of weaned children (0% = full; an empty stomach alone is 50%; "
+            f"Average hunger of adults and weaned children (0% = full; an empty stomach alone is {pct(cfg.HUNGER_FROM_STOMACH)}; "
             "100% = starving).",
             xs, [("Adults", [y["adult_hunger"] for y in ylog]), ("Children", [y["kid_hunger"] for y in ylog])],
             y_max=1.0, y_fmt=pct, tip_fmt=pct))
@@ -565,7 +681,7 @@ def write_report(v, cfg, out_dir):
             f"but fell through, because one side no longer had the goods or the room. {pct(fam_trades / max(n_trades, 1))} "
             f"of trades were between close family (partners, parents and their children).</p>")
         top = sorted((k for k in range(1, len(offers)) if made[k]), key=lambda k: -done[k])[:12]
-        parts.append(table(["Offer (what the offerer gives, for what; in meals)", "Times offered", "Times it happened", "Accepted"],
+        parts.append(table(["Offer (what the offerer gives, for what; food in meals)", "Times offered", "Times it happened", "Accepted"],
                            [[describe_offer(offers[k]), fmt_num(made[k]), fmt_num(done[k]),
                              pct(done[k] / made[k])] for k in top]))
         parts.append("<p class='sub'>The 12 deals that happened most often. Most offers are made at random by "
@@ -596,7 +712,7 @@ def write_report(v, cfg, out_dir):
                     when += "; rarely when " + ", ".join(f"{CONTEXTS[c]} (×{r:.1f})" for r, c in downs)
                 # listeners: compare with what people in the same place usually do
                 n_loc = lis[j][:, :N_ACT].sum(1)
-                exp = sum(n_loc[l] * lbase[l] / base_n[l] for l in range(3) if base_n[l] > 0)
+                exp = sum(n_loc[l] * lbase[l] / base_n[l] for l in range(len(base_n)) if base_n[l] > 0)
                 obs = lis[j].sum(0)
                 rr = [(obs[r] / exp[r], r) for r in range(len(REACTIONS)) if exp[r] > 0 and obs[r] >= 30]
                 rups = sorted([x for x in rr if x[0] >= 1.25], reverse=True)[:3]
@@ -640,6 +756,77 @@ def write_report(v, cfg, out_dir):
                              + "</p>")
         trade_talk = "".join(parts)
 
+    # ----------------------------------------------------- granary and gold
+    def decades_of(rows_of):
+        """One table row per ten years (or per year in a short run)."""
+        step = 10 if years_run > 20 else 1
+        return [rows_of(ylog[i:i + step]) for i in range(0, years_run, step)]
+
+    def span_name(ys):
+        return f"{ys[0]['year']}–{ys[-1]['year']}" if len(ys) > 1 else str(ys[0]["year"])
+
+    grown = [p for p in people if p["reached_adulthood"]]
+    granary_html = "<p>This run had no granary.</p>"
+    if cfg.GRANARY and ylog:
+        pyears = sum(y["population"] for y in ylog)
+        nets = [p["granary_in"] - p["granary_out"] for p in grown]
+        givers, takers_ = [n for n in nets if n > 0], [n for n in nets if n < 0]
+        empty_note = (f"By the end, {fmt_num(put_in)} meals had been put in ({fmt_num(put_in / max(food_total, 1e-9), 2)} for "
+                      f"every meal brought home; the same food can go in and out many times) and {fmt_num(taken)} taken out.")
+        granary_html = (
+            f"<p><b>How much it was used.</b> {empty_note} That is "
+            f"{fmt_num(put_in / max(pyears, 1e-9) / cfg.DAYS_PER_YEAR, 2)} meals put in per villager per day.</p>"
+            f"<p><b>Givers and takers.</b> Of {len(grown)} villagers who reached adulthood, {len(givers)} put in more than "
+            f"they took out over their life, and {len(takers_)} took out more than they put in. Nobody can sense who "
+            f"does which.</p>"
+            + table(["Years", "Put in: meat", "Put in: berries", "Taken out: meat", "Taken out: berries",
+                     "In the granary (average)", "Starved"],
+                    decades_of(lambda ys: [span_name(ys)]
+                               + [fmt_num(sum(y[k][i] for y in ys)) for k in ("granary_in", "granary_out") for i in (0, 1)]
+                               + [fmt_num(sum(sum(y["granary_level"]) for y in ys) / len(ys), 1),
+                                  fmt_num(sum(y["starved_child"] + y["starved_adult"] for y in ys))])))
+    gold_html = "<p>This run had no gold mine.</p>"
+    if cfg.GOLD_MINE and ylog:
+        where_mine = [y["where"][3] / max(sum(y["where"]), 1) for y in ylog]
+        half = max(1, min(10, years_run // 2))
+        first_n, last_n = (f"first {half} years", f"last {half}") if half > 1 else ("first year", "last")
+        first, last = sum(where_mine[:half]) / half, sum(where_mine[-half:]) / half
+        been = [p for p in grown if p["first_mine_visit"] is not None]
+        parts_g = [f"<p><b>Do they know about it?</b> {len(been)} of the {len(grown)} villagers who reached adulthood went to "
+                   f"the mine at least once. They spent {pct(first)} of their time there in the {first_n} and "
+                   f"{pct(last)} in the {last_n}.</p>"]
+        buys = [k for k, t in enumerate(kind_of) if t == "gold"]
+        n_asked = sum(asked[k] for k in buys)
+        food_for_gold = [(offers[k][:2].sum() + offers[k][3:5].sum(), offers[k][2] + offers[k][5], deals[k]) for k in buys]
+        meals_g, gold_g = sum(f * n for f, g, n in food_for_gold), sum(g * n for f, g, n in food_for_gold)
+        early_y, late_y = ylog[:half], ylog[-half:]
+
+        def deal_rate(ys):
+            m, d = (sum(y[key][k] for y in ys for k in buys) for key in ("offers_made", "trade_kinds"))
+            return d / m if m else 0.0
+        parts_g.append(
+            f"<p><b>Is it worth anything?</b> Gold changed hands for food {fmt_num(n_gold_deals)} times, "
+            f"{pct(n_gold_deals / max(n_trades, 1))} of all trades and {pct(n_gold_deals / max(n_asked, 1))} of such offers. "
+            + (f"On average one piece of gold went for {fmt_num(meals_g / gold_g, 2)} meals. " if gold_g else "")
+            + f"Offers of gold for food (or food for gold) were accepted {100 * deal_rate(early_y):.1f}% of the time in the "
+              f"{first_n} and {100 * deal_rate(late_y):.1f}% in the {last_n}. If gold becomes a kind of money, "
+              f"people should accept it more and more often, and in exchange for real amounts of food.</p>")
+        # who gives up food for gold? the one who is offered gold, or the one who asks for it
+        rows_g = []
+        for k in sorted(buys, key=lambda k: -deals[k])[:8]:
+            if asked[k]:
+                rows_g.append([describe_offer(offers[k]), fmt_num(asked[k]), fmt_num(deals[k]), f"{100 * deals[k] / asked[k]:.1f}%"])
+        if rows_g:
+            parts_g.append(table(["Most common gold deals (what the offerer gives, for what)", "Times offered",
+                                  "Times it happened", "Accepted"], rows_g))
+        parts_g.append(table(["Years", "Time spent at the mine", "Gold mined", "Gold in people's hands at the end",
+                              "Deals of gold for food"],
+                             decades_of(lambda ys: [span_name(ys),
+                                                    f"{100 * sum(y['where'][3] for y in ys) / max(sum(sum(y['where']) for y in ys), 1):.1f}%",
+                                                    fmt_num(sum(y["gold_mined"] for y in ys)), fmt_num(ys[-1]["gold_held"]),
+                                                    fmt_num(sum(y["trade_kinds"][k] for y in ys for k in buys))])))
+        gold_html = "".join(parts_g)
+
     # --------------------------------------------------------- people list
     def fav_label(p):
         sd = p.get("sounds") or []
@@ -659,11 +846,14 @@ def write_report(v, cfg, out_dir):
                      f"{p['kills']:,}", pct(p.get("hunt_odds", 0.0)),
                      fmt_num(p.get("planted", 0.0)), fmt_num(p.get("harvested", 0.0)),
                      f"{p.get('trades', 0):,}", fmt_num(p.get("traded_away", 0.0)), fmt_num(p.get("traded_in", 0.0)),
-                     fav_label(p)])
+                     fmt_num(p["granary_in"]), fmt_num(p["granary_out"]), fmt_num(p["gold_mined"]), fmt_num(p["gold"]),
+                     p["wood_gathered"], p["stone_gathered"], p["houses_built"], p["repairs"], fav_label(p)])
     people_table = table(["Name", "Generation", "Sex", "Born (year)", "Died (year)", "Age", "Cause of death",
                           "Children born", "Raised to adulthood", "Meals brought home", "Meals given to children",
                           "Kills", "Hunting odds", "Meals planted", "Meals harvested",
-                          "Trades", "Meals traded away", "Meals got by trade", "Favourite sound"],
+                          "Trades", "Meals traded away", "Meals got by trade", "Meals put in granary",
+                          "Meals taken from granary", "Gold mined", "Gold at the end",
+                          "Wood cut", "Stone collected", "Houses built", "Repairs", "Favourite sound"],
                          rows)
 
     settings_rows = [
@@ -678,13 +868,27 @@ def write_report(v, cfg, out_dir):
         ["Gardens: harvest speed / rotting", f"{cfg.HARVEST_PER_TICK} per tick / {pct(cfg.CROP_SPOIL_PER_DAY)} a day"],
         ["Meat going bad", f"{pct(cfg.MEAT_SPOIL_PER_DAY)} of the meat in a bag each day" if cfg.MEAT_SPOIL_PER_DAY > 0 else "off"],
         ["Trade: amounts that can be offered or asked for (meals)", ", ".join(str(a) for a in cfg.TRADE_AMOUNTS) or "trade off"],
+        ["Granary", f"supplies at the start: {fmt_num(cfg.GRANARY_START)} meals of berries; amounts to put in or take out: "
+                    f"{', '.join(str(a) for a in cfg.GRANARY_AMOUNTS)} or as much as possible" if cfg.GRANARY else "off"],
+        ["Gold mine", f"{cfg.GOLD_PER_TICK} gold per tick of mining; amounts that can be traded: "
+                      f"{', '.join(str(a) for a in cfg.GOLD_AMOUNTS)}" if cfg.GOLD_MINE else "off"],
         ["Sounds", ", ".join(SN) or "talk off"],
         ["Body reserves (adult, in meals)", cfg.ENERGY_MAX],
+        ["Hunger from stomach / reserves", f"{pct(cfg.HUNGER_FROM_STOMACH)} / {pct(1 - cfg.HUNGER_FROM_STOMACH)}"],
+        ["Direct reward window (ticks)", cfg.N_STEP],
+        ["Future discount per tick", cfg.DISCOUNT],
+        ["Prediction error limit", cfg.SURPRISE_LIMIT],
+        ["Maximum exploration from hunger", pct(cfg.DESPERATION)],
         ["Weaning / own decisions / adulthood (age)", f"{cfg.WEAN_AGE} / {cfg.WALK_AGE} / {cfg.ADULT_AGE}"],
         ["Empathy (weight of a child's hunger)", cfg.EMPATHY],
-        ["Brain", f"two parts (self and care), each {len(sense_names(cfg))} senses → {cfg.HIDDEN[0]} → {cfg.HIDDEN[1]} → "
+        ["Brain phase", f"{cfg.BRAIN_PHASE} · {PHASES[cfg.BRAIN_PHASE]}"],
+        ["Working memory", f"{cfg.WORKING_TURNS} turns" if cfg.BRAIN_PHASE else "off"],
+        ["Predictive network", f"{cfg.MODEL_HIDDEN} hidden units" if cfg.BRAIN_PHASE >= 2 else "off"],
+        ["Planning", f"up to {cfg.PLAN_HORIZON} turns, width {cfg.PLAN_WIDTH} per first action"
+                     if cfg.BRAIN_PHASE >= 3 else "off"],
+        ["Value networks", f"self and care, each {len(sense_names(cfg))} senses → {cfg.HIDDEN[0]} → {cfg.HIDDEN[1]} → "
                   f"{sum(branch_sizes(cfg))} outputs ({' + '.join(str(b) for b in branch_sizes(cfg))}: main action, "
-                  f"what to say, what to offer, whether to accept)"],
+                  f"what to say, what to offer, whether to accept, granary amount)"],
         ["Seed", v.seed],
     ]
 
@@ -695,6 +899,33 @@ def write_report(v, cfg, out_dir):
         title=f"Village v{VERSION} – report (seed {v.seed})",
         seed=v.seed, years=years_run, verdict=verdict, tiles=tiles, highlights=highlights,
         charts="".join(charts), learn=learn_html, people=people_table, trade_talk=trade_talk,
+        granary=granary_html, gold=gold_html,
+        history=history_panel(v), thinking=thinking_panel(v),
+        housing=(f'Villagers cut <b>{sum(y["wood_gathered"] for y in ylog):,} wood</b> in the forest '
+                 f'and collected <b>{sum(y["stone_gathered"] for y in ylog):,} stone</b> near the bushes. '
+                 f'They built {sum(y["houses_built"] for y in ylog):,} houses, made '
+                 f'{sum(y["repairs"] for y in ylog):,} repairs and lost '
+                 f'{sum(y["collapsed"] for y in ylog):,} houses to wear.</p><p>'
+                 f'Building in the village costs {cfg.BUILD_WOOD} wood and {cfg.BUILD_STONE} stone. '
+                 f'A house shelters its owner and their children under {cfg.ADULT_AGE}. '
+                 f'Warmth fades over {cfg.HOUSE_DAYS} days. Once enough wear accumulates, '
+                 f'{cfg.REPAIR_WOOD} wood and {cfg.REPAIR_STONE} stone restore {cfg.REPAIR_DAYS} days. '
+                 f'Full exposure adds {cfg.COLD_DISCOMFORT:g} discomfort and raises energy use by {cfg.COLD_BURN:.0%}.'),
+        or_gold=", or some gold" if cfg.GOLD_MINE else "",
+        n_choices="five" if cfg.GRANARY else "four",
+        amount_choice=", how much to put in the granary or take out" if cfg.GRANARY else "",
+        village_uses=", tend your garden and use the granary" if cfg.GRANARY else " and tend your garden",
+        forest_and_mine=("the <b>forest</b>, where hunting can bring home a big haul; and the <b>gold mine</b>" if cfg.GOLD_MINE
+                         else "and the <b>forest</b>, where hunting can bring home a big haul"),
+        granary_text=(f"Food in it never goes bad, but it belongs to nobody: anyone in the village can take out as much as "
+                      f"they can carry. Everyone in the village sees how much is in it. Putting food in or taking it out takes "
+                      f"a tick, in amounts of {', '.join(str(a) for a in cfg.GRANARY_AMOUNTS)} meals or as much as possible. The "
+                      f"settlers arrived with {fmt_num(cfg.GRANARY_START)} meals of berries in it."
+                      if cfg.GRANARY else "This run had no granary."),
+        gold_text=(f"Mining always gives gold ({cfg.GOLD_PER_TICK:g} a tick for an adult). It can't be eaten and does nothing by "
+                   f"itself. It never goes bad, takes up no room in a bag, and can be offered or asked for in a trade, in amounts "
+                   f"of {', '.join(str(a) for a in cfg.GOLD_AMOUNTS)}. When someone dies, their gold is lost with them. Whether gold "
+                   f"is worth anything is up to the villagers." if cfg.GOLD_MINE else "This run had no gold mine."),
         spoil_text=(f"About {pct(cfg.MEAT_SPOIL_PER_DAY)} of the meat in a bag goes bad each day, while berries keep. "
                     "A kill is more meat than one person can eat before it spoils, so a hunter who gets rid of the "
                     "surplus loses nothing." if cfg.MEAT_SPOIL_PER_DAY > 0 else "In this run meat does not go bad."),
@@ -715,11 +946,11 @@ def write_report(v, cfg, out_dir):
 
 CSS = """
 :root{color-scheme:light;--bg:#f9f9f9;--surface:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;
---axis:#c2c2c2;--border:rgba(11,11,11,0.10);--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;
+--axis:#c2c2c2;--border:rgba(11,11,11,0.10);--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#8351cc;
 --good:#0aac23;--good-ink:#006c10;--bad:#dc3c3d}
 @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0b0b0b;--surface:#191919;--ink:#efefef;
 --ink2:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,0.10);--s1:#338ced;--s2:#e76624;
---s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--good-ink:#53c556}}
+--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#b794f5;--good-ink:#53c556}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:880px;margin:0 auto;padding:32px 20px 64px}
@@ -797,6 +1028,9 @@ TEMPLATE = """<!DOCTYPE html>
 {verdict}
 <div class="tiles">{tiles}</div>
 
+{history}
+<h2>Decisions and predictions</h2>
+<div class="box">{thinking}</div>
 <h2>Highlights</h2>
 {highlights}
 
@@ -805,6 +1039,15 @@ TEMPLATE = """<!DOCTYPE html>
 
 <h2>Trade and talk</h2>
 <div class="box">{trade_talk}</div>
+
+<h2>Houses and materials</h2>
+<div class="box"><p>{housing}</p></div>
+
+<h2>The granary</h2>
+<div class="box">{granary}</div>
+
+<h2>Gold</h2>
+<div class="box">{gold}</div>
 
 <h2>Did children learn from their parents?</h2>
 <div class="box">{learn}</div>
@@ -817,9 +1060,8 @@ TEMPLATE = """<!DOCTYPE html>
 <p><b>Nothing is scripted or pre-trained.</b> Every villager, including the very first ones, starts with a
 neural network whose connections are random. Whatever they end up doing, they worked out within the simulation.</p>
 
-<p><b>The world.</b> There are three places: the <b>village</b>, where you can eat, feed your children and tend
-your garden; the <b>bushes</b>, where gathering gives a little food every time; and the <b>forest</b>, where hunting
-can bring home a big haul. Each tick (about two waking hours) a villager picks one main action:</p>
+<p><b>The world.</b> The places are the <b>village</b>, where you can eat, feed your children{village_uses};
+the <b>bushes</b>, where gathering gives a little food every time; {forest_and_mine}. Each tick (about two waking hours) a villager picks one main action:</p>
 <div class="cols"><ul>{actions}</ul></div>
 <p>At the same time it makes three quick choices that take no time: whether to say something, whether to make an
 offer to the person next to it, and whether to accept an offer that was made to it.</p>
@@ -838,12 +1080,16 @@ dies, whatever is in it goes to waste. Planting gives no good feeling: it means 
 more food in a few days.</p>
 
 <p><b>Trade.</b> Every tick, each villager is next to one random other person in the same place. It can offer
-that person a deal: give nothing, or {amounts} meals of meat or of berries, in exchange for nothing, or {amounts}
-meals of meat or of berries. So gifts and requests are deals too. The other person senses the offer on their next
-turn and can accept it or not, and it happens only if both still have the goods and room in their bags. Nothing
+that person a deal: give nothing, or {amounts} meals of meat or of berries{or_gold}, in exchange for nothing,
+or {amounts} meals of meat or of berries{or_gold}. So gifts and requests are deals too. The other person senses
+the offer on their next turn and can accept it or not, and it happens only if both still have the goods and room in their bags. Nothing
 rewards trading: a deal only matters through how hungry it leaves someone, or their child.</p>
 
 <p><b>Meat goes bad.</b> {spoil_text}</p>
+
+<p><b>The granary.</b> {granary_text}</p>
+
+<p><b>Gold.</b> {gold_text}</p>
 
 <p><b>Sounds.</b> Every tick a villager can also say one of {nsounds} sounds ({sound_list}): to the person next to
 it, to its family there, or to everyone there. Listeners sense on their next turn which sound they heard, and
@@ -854,7 +1100,7 @@ if they come to mean anything, the villagers made it so. The names are only labe
 <div class="cols"><ul>{senses}</ul></div>
 
 <p><b>Feelings are the only reward.</b> A villager is never rewarded for doing something. It only feels its
-hunger getting better or worse. Hunger, as in real life, comes from two things: an empty stomach (felt within
+hunger and cold getting better or worse. Hunger, as in real life, comes from two things: an empty stomach (felt within
 hours; the stomach holds about two meals and digests them over a day) and shrinking body reserves (felt over days
 and weeks; a full body can survive about three weeks without food). Discomfort grows faster than hunger itself
 (hunger + hunger²), so being very hungry is much worse than being a little hungry. Eating only feels good because it lowers hunger: you cannot
@@ -865,11 +1111,13 @@ gradually have to fend for themselves. Feeding a hungry child makes that discomf
 only reason to do it. Starving is
 the slow, painful end of rising hunger, so the drive to stay alive comes from the same feeling.</p>
 
-<p><b>The brain.</b> Each villager's brain has two parts, both small neural networks that start out random. The
-<b>self</b> part senses only the villager's own body and surroundings and learns from its own hunger. The
+<p><b>The brain.</b> Each villager has two value networks that start out random. The
+<b>self</b> part senses only the villager's own body and surroundings and learns from its own hunger and cold. The
 <b>care</b> part also senses the children and learns from the empathy feeling. Each part estimates how good every
-possible action will turn out to feel, and their estimates are added together to choose. Each of the four
-choices (main action, what to say, what to offer, whether to accept) has its own outputs, all learned the same
+possible action will turn out to feel. Their sum gives a habitual preference. When planning is enabled,
+the villager can reconsider the main action by imagining the consequences of several choices in sequence.
+Each of the
+{n_choices} choices (main action, what to say, what to offer, whether to accept{amount_choice}) has its own outputs, all learned the same
 way from the same feelings. Keeping them separate
 means that a new worry, such as a hungry child, cannot scramble what the villager already knows about feeding
 itself.</p>

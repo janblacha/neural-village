@@ -67,10 +67,52 @@ plain.rng, quick.rng = np.random.default_rng(3), np.random.default_rng(3)
 plain.learn(own, w_own, w_watch); quick.learn(own, w_own, w_watch)
 for name, e in step_error():
     check(f"one lesson: {name}, difference as a share of what was learned", e, 2e-3)
-for _ in range(20):
+# Many more lessons, each starting from the same brains. Each lesson learns from "the best-looking
+# option". When two options look practically equal, rounding decides which one that is, and the two
+# versions then rightly learn something slightly different. So a larger difference is only accepted
+# if that very lesson had such a tie.
+TIE = 2e-5       # the limit for "how good an option looks" above
+drawn = {}
+learn_plain = plain._learn_plain
+def remember_draw(slots, ii, jj, *rest):
+    drawn.update(ii=ii, jj=jj)
+    learn_plain(slots, ii, jj, *rest)
+plain._learn_plain = remember_draw
+
+def closest_call(z, e, ii, jj):
+    """how close the two best-looking options were, in the closest decision of brain e's lesson"""
+    slot, B, gaps = own[e], cfg.BATCH, []
+    cases = [(z.r_next[slot, ii[e]], z.r_nmask[slot, ii[e]], None)]
+    if w_watch[e]:
+        cases.append((z.d_obs[slot, jj[e]], z.d_mask[slot, jj[e]], z.d_act[slot, jj[e]]))
+    for seen, allowed, shown in cases:
+        q = z.values(np.full(B, slot), seen.astype(np.float32))
+        for br, (o, n) in enumerate(zip(z.offsets, z.branches)):
+            look = q[:, o:o + n].copy()
+            if shown is not None:
+                look += np.where(np.arange(n)[None] == shown[:, br, None], 0.0, cfg.IMITATION_MARGIN)
+            look = np.sort(np.where(allowed[:, o:o + n], look, -1e9), axis=1)
+            gaps.append((look[:, -1] - look[:, -2]).min())
+    return min(gaps)
+
+names = ("theta", "target", "m", "v")
+worst, ties, lessons = dict.fromkeys(names, 0.0), 0, 60
+for _ in range(lessons):
+    for name in names:
+        getattr(quick.net, name)[:] = getattr(plain.net, name)
+        getattr(b.net, name)[:] = getattr(plain.net, name)
     plain.learn(own, w_own, w_watch); quick.learn(own, w_own, w_watch)
-for name, e in step_error():
-    check(f"21 lessons: {name}, difference as a share of what was learned", e, 2e-2)
+    for name in names:
+        p, q, o = (getattr(z.net, name)[both].astype(np.float64) for z in (plain, quick, b))
+        e = np.sqrt(((p - q) ** 2).sum(1)) / np.maximum(np.sqrt(((p - o) ** 2).sum(1)), 1e-30)
+        for part in np.nonzero(e > 2e-3)[0]:
+            if closest_call(b, part % len(own), drawn["ii"], drawn["jj"]) < TIE:
+                e[part] = 0.0
+                ties += name == "theta"
+        worst[name] = max(worst[name], float(e.max()))
+print(f"      {ties} of {lessons * len(both)} lessons (one per brain part) were decided by a tie")
+for name in names:
+    check(f"60 more lessons, worst one: {name}, difference as a share of what was learned", worst[name], 2e-3)
 others = np.setdiff1d(np.arange(b.net.theta.shape[0]), both)
 check("brains that had no lesson are untouched", float(np.abs(quick.net.theta[others] - b.net.theta[others]).max()), 0.0)
 

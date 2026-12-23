@@ -12,15 +12,16 @@ def check(name, cond, detail=""):
 
 def setup(spoil=0.0):
     cfg.MEAT_SPOIL_PER_DAY = spoil
+    cfg.GRANARY_START = 0.0
     v = Village(cfg, seed=11)
     S = np.nonzero(v.alive)[0]
     v._pairing = lambda: None
     v.partner[:] = -1
     plan = {}
     def forced(sl, obs, mask, cur):
-        out = np.zeros((len(sl), 4), np.int64)
+        out = np.zeros((len(sl), 5), np.int64)
         for i, s in enumerate(sl):
-            if int(s) in plan: out[i] = plan[int(s)]
+            if int(s) in plan: out[i, :4] = plan[int(s)]
         return out
     v.brains.choose = forced
     pairs = {}
@@ -37,9 +38,9 @@ def feed(v):
     v.energy[v.alive] = v.emax(v.age[v.alive]); v.stomach[v.alive] = 1.0
 
 def offer_idx(v, gm, gb, km, kb):
-    return int(np.nonzero((v.offers == np.array([gm, gb, km, kb], float)).all(1))[0][0])
+    return int(np.nonzero((v.offers == np.array([gm, gb, 0, km, kb, 0], float)).all(1))[0][0])
 
-O_SPEAK = N_ACT; O_OFFER = N_ACT + 13; O_ACC = O_OFFER + 49
+O_SPEAK = len(main_options(cfg)); O_OFFER = O_SPEAK + 13; O_ACC = O_OFFER + 100
 
 # ---------- pairing (real rule)
 v = Village(cfg, seed=12)
@@ -57,7 +58,7 @@ a, b, c, d = map(int, S[:4])
 pairs.update({a: b, b: a})
 v.bag[a] = 4.0; v.bag[b] = 3.0; v.bag_berries[b] = 3.0
 o = offer_idx(v, 2, 0, 0, 1)
-check("offer list has 49 options, option 0 = no offer", len(v.offers) == 49 and not v.offers[0].any())
+check("offer list has 100 options, option 0 = no offer", len(v.offers) == 100 and not v.offers[0].any())
 check("describe offer", describe_offer(v.offers[o]) == "2 meat for 1 berry", describe_offer(v.offers[o]))
 v._pair_up(); obs, mask, info = v.sense()
 check("b sees a next to them, carrying 4 meat", obs[b, OBS_TRADE] == 1 and abs(obs[b, OBS_TRADE + 1] - 4 / 6) < 1e-6)
@@ -119,21 +120,22 @@ a, b, c, d, e = map(int, S[:5]); pairs.update({a: b, b: a})
 v.partner[a], v.partner[c] = c, a          # c is a's family
 v.loc[e] = FOREST                           # e is elsewhere
 H = OBS_HEARD
+end = H + v.heard.shape[1]  # the private working memory follows the heard sounds
 plan[a] = (REST, 1 + 1 * 3 + 0, 0, 0); feed(v); v.step()      # "ki" to the person next to me
 v._pair_up(); obs, mask, info = v.sense()
 check("'ki' to the person next to me: only b hears it, as from the person next to them",
-      obs[b, H + 3 + 0] == 1 and obs[[c, d, e], H:].sum() == 0 and obs[b, H:].sum() == 1)
+      obs[b, H + 3 + 0] == 1 and obs[[c, d, e], H:end].sum() == 0 and obs[b, H:end].sum() == 1)
 plan[a] = (REST, 1 + 2 * 3 + 1, 0, 0); feed(v); v.step()      # "mu" to my family here
 v._pair_up(); obs, mask, info = v.sense()
-check("'mu' to family: only c hears it, as from family", obs[c, H + 6 + 1] == 1 and obs[[b, d, e], H:].sum() == 0)
+check("'mu' to family: only c hears it, as from family", obs[c, H + 6 + 1] == 1 and obs[[b, d, e], H:end].sum() == 0)
 plan[a] = (REST, 1 + 3 * 3 + 2, 0, 0); feed(v); v.step()      # "to" to everyone here
 v._pair_up(); obs, mask, info = v.sense()
 check("'to' to everyone: b (next to me), c (family), d (someone else) hear it; e (forest) doesn't",
-      obs[b, H + 9 + 0] == 1 and obs[c, H + 9 + 1] == 1 and obs[d, H + 9 + 2] == 1 and obs[e, H:].sum() == 0)
-check("the speaker doesn't hear themself", obs[a, H:].sum() == 0)
+      obs[b, H + 9 + 0] == 1 and obs[c, H + 9 + 1] == 1 and obs[d, H + 9 + 2] == 1 and obs[e, H:end].sum() == 0)
+check("the speaker doesn't hear themself", obs[a, H:end].sum() == 0)
 plan[a] = (REST, 0, 0, 0); feed(v); v.step()
 v._pair_up(); obs, mask, info = v.sense()
-check("sounds last one turn", obs[:, H:].sum() == 0)
+check("sounds last one turn", obs[:, H:end].sum() == 0)
 check("tallies", list(v.n_said[a]) == [0, 1, 1, 1] and v.stats["sounds"].sum() == 3, list(v.n_said[a]))
 check("family audience impossible with no family here", not mask[d, O_SPEAK + 1 + 1] and mask[a, O_SPEAK + 1 + 1])
 
@@ -151,5 +153,5 @@ for t in range(8 * 21):
     v.step()
 th = v.brains.net.theta
 check("brains stay finite", np.isfinite(th).all())
-check("choices are made in all four branches", v.stats["offers"] > 0 and v.stats["sounds"].sum() > 0, (v.stats["offers"], v.stats["sounds"].sum()))
+check("offers and sounds are made", v.stats["offers"] > 0 and v.stats["sounds"].sum() > 0, (v.stats["offers"], v.stats["sounds"].sum()))
 print("ALL PASS" if ok else "SOME FAILED")

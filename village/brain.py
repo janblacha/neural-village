@@ -6,16 +6,17 @@ networks are stored side by side in big arrays so they can think and learn in
 one go, but no villager ever reads or copies another's weights, and a newborn
 always gets a fresh, random network.
 
-Each brain has two parts that work together:
+Each brain has two value networks that work together:
 
   * the SELF part senses only the villager's own body and surroundings and
-    learns from the villager's own hunger;
+    learns from the villager's own hunger and cold;
   * the CARE part senses the children too and learns from the empathy feeling
     (the children's hunger).
 
 Both parts estimate, for every possible action, how much better (or worse)
 things will FEEL over the next while if the villager does it. Their estimates
-are added up and the best-looking action is chosen. Keeping the parts separate
+are added up. The planner in prediction.py can then reconsider main actions
+using a personal model of physical outcomes. Keeping the parts separate
 means that a new worry (a hungry child) cannot scramble what the villager
 already knows about feeding itself.
 
@@ -38,6 +39,7 @@ checks that they do.
 import numpy as np
 
 from . import fast
+from .prediction import WorkingMemory, Dynamics, plan
 
 
 class Net:
@@ -73,9 +75,15 @@ class Net:
         a2 = np.tanh(a1 @ W2 + b2[:, None, :])
         return a2 @ W3 + b3[:, None, :], (x, a1, a2)
 
-    def reset(self, row, rng):
+    def reset(self, row, rng, memory=None, extra_rng=None):
         parts = []
-        for shape in self.layout:
+        for i, shape in enumerate(self.layout):
+            if i == 0 and memory is not None:
+                # Identical original weights and world RNG stream in matched phase runs.
+                base, h = memory.start, shape[1]
+                parts.append(rng.normal(0, 1 / np.sqrt(base), (base, h)).ravel())
+                parts.append(extra_rng.normal(0, 1 / np.sqrt(shape[0]), (shape[0]-base, h)).ravel())
+                continue
             if len(shape) == 2:
                 std = 1.0 / np.sqrt(shape[0])
                 if shape[1] == self.A:
@@ -106,7 +114,7 @@ class Net:
 
 
 class Brains:
-    N_FEELINGS = 2   # 0 = own hunger, 1 = children's hunger (empathy)
+    N_FEELINGS = 2   # 0 = own hunger and cold, 1 = children's hunger (empathy)
 
     def __init__(self, n_slots, n_in, branches, self_inputs, cfg, rng):
         self.cfg, self.rng = cfg, rng
@@ -115,9 +123,18 @@ class Brains:
         self.NB = len(self.branches)
         n_act = sum(self.branches)
         self.N, self.I, self.A = n_slots, n_in, n_act
+        self.phase = cfg.BRAIN_PHASE
+        if self.phase not in range(6) or min(cfg.WORKING_TURNS, cfg.MODEL_HIDDEN, cfg.PLAN_HORIZON,
+                                            cfg.PLAN_INTERVAL, cfg.PLAN_MIN_SAMPLES, cfg.PLAN_WIDTH) < 1:
+            raise ValueError("Use phase 0–5 and positive memory, model and planning sizes")
+        if not (0 <= cfg.PLAN_WEIGHT <= 1 and 0 < cfg.MODEL_RATE <= 1 and 0 < cfg.MODEL_ERROR_RATE <= 1):
+            raise ValueError("Invalid prediction rate or planning weight")
+        self.memory = WorkingMemory(n_slots, n_in, branches[0], cfg) if self.phase else None
+        self.model = Dynamics(n_slots, branches[0], self.memory, cfg) if self.phase >= 2 else None
         self.net = Net(2 * n_slots, n_in, cfg.HIDDEN, n_act)
         self.self_mask = np.zeros(n_in, np.float32)
         self.self_mask[list(self_inputs)] = 1.0
+        self.appeal = np.ones(n_act)      # how often curiosity picks each option, compared with the others
         N, f32 = n_slots, np.float32
         self.t = np.zeros(N, np.int64)
         self.experience = np.zeros(N, np.int64)   # own decisions made so far
@@ -144,10 +161,16 @@ class Brains:
         self.d_pos = np.zeros(N, np.int64)
         self.d_count = np.zeros(N, np.int64)
 
-    def new_brain(self, s):
+    def new_brain(self, s, extra_rng=None):
         """Give slot s a brand-new random brain and wipe its memories."""
-        self.net.reset(s, self.rng)
-        self.net.reset(self.N + s, self.rng)
+        if extra_rng is None:
+            extra_rng = self.rng
+        self.net.reset(s, self.rng, self.memory, extra_rng)
+        self.net.reset(self.N + s, self.rng, self.memory, extra_rng)
+        if self.memory is not None:
+            self.memory.recent[s] = 0
+        if self.model is not None:
+            self.model.reset(s, extra_rng)
         self.t[s] = 0
         self.experience[s] = 0
         self.r_pos[s] = self.r_count[s] = 0
@@ -167,6 +190,8 @@ class Brains:
     def __getstate__(self):
         d = self.__dict__.copy()
         d.pop("_fast", None)     # only borrows the arrays above: never saved
+        d.pop("main_decision", None)  # consumed on the same turn by the history recorder
+        d.pop("planning", None)
         return d
 
     def _both(self, slots):
@@ -192,10 +217,16 @@ class Brains:
         out = np.zeros((k, self.NB), np.int64)
         for b, (o, n) in enumerate(zip(self.offsets, self.branches)):
             m = mask[:, o:o + n]
-            greedy = np.where(m, qv[:, o:o + n], -np.inf).argmax(1)
-            random_pick = np.where(m, self.rng.random(m.shape), -1.0).argmax(1)
+            random_pick = np.where(m, self.rng.random(m.shape) ** (1.0 / self.appeal[o:o + n]), -1.0).argmax(1)
             explore = self.rng.random(k) < curiosity
+            scores = qv[:, o:o + n]
+            if b == 0 and self.phase >= 3:
+                self.planning = plan(self, slots, obs, m, scores, explore)
+            greedy = np.where(m, scores, -np.inf).argmax(1)
             out[:, b] = np.where(explore, random_pick, greedy)
+            if b == 0:
+                # Keep the actual scores, without another network pass or random draw.
+                self.main_decision = (qv[:, o:o + n], greedy, explore)
         return out
 
     # ---------------------------------------------------------- remembering
@@ -229,6 +260,9 @@ class Brains:
         D = self.cfg.WATCH_MEMORY_SIZE
         p = self.d_pos[slots]
         self.d_obs[slots, p] = obs
+        if self.memory is not None:
+            # A child cannot see inside a parent's working memory.
+            self.d_obs[slots, p, self.memory.elapsed:] = 0
         self.d_act[slots, p] = act
         self.d_mask[slots, p] = mask
         self.d_pos[slots] = (p + 1) % D

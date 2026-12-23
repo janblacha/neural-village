@@ -28,7 +28,7 @@ hunters = np.nonzero(v.alive)[0]
 v.loc[hunters] = FOREST
 def forced(slots, obs, mask, cur):
     a = np.full(len(slots), REST); a[mask[np.arange(len(slots)), FORAGE]] = FORAGE; return a
-v.brains.choose = lambda *a: np.stack([forced(*a)] + [np.zeros(len(a[0]), np.int64)] * 3, 1)
+v.brains.choose = lambda *a: np.stack([forced(*a)] + [np.zeros(len(a[0]), np.int64)] * 4, 1)
 v._pairing = lambda: None
 kills_at = {int(s): [] for s in hunters}
 before = {int(s): 0 for s in hunters}
@@ -63,7 +63,7 @@ def forced2(slots, obs, mask, cur):
         want = script.get(int(sl), REST)
         a[i] = want if mask[i, want] else REST
     return a
-v.brains.choose = lambda *a: np.stack([forced2(*a)] + [np.zeros(len(a[0]), np.int64)] * 3, 1)
+v.brains.choose = lambda *a: np.stack([forced2(*a)] + [np.zeros(len(a[0]), np.int64)] * 4, 1)
 v._pairing = lambda: None
 v.loc[:] = VILLAGE
 def tick(action, n=1):

@@ -12,6 +12,7 @@ DAYS_PER_YEAR = 365
 TICKS_PER_YEAR = TICKS_PER_DAY * DAYS_PER_YEAR
 YEARS = 100                  # how long one run lasts
 EARLY_DAYS = 120             # the report shows the first 120 days day by day
+HISTORY_DAYS = 30            # keep this many days of turns ending with each death
 
 # ------------------------------------------------------------- people ---
 MAX_POP = 160                # hard ceiling (only for computer memory; bigger villages run slower)
@@ -39,7 +40,7 @@ OLD_AGE_FROM = 50            # a natural death before this age is recorded as il
 ENERGY_MAX = 24.0            # a full adult body holds ~3 weeks of reserves
 STOMACH_SIZE = 2.0           # an adult stomach holds about two meals...
 DIGEST_PER_TICK = 0.25       # ...which it digests into the body over about a day
-HUNGER_FROM_STOMACH = 0.5    # the hunger feeling: half "empty stomach", half "shrinking reserves"
+HUNGER_FROM_STOMACH = 0.30   # 30% empty stomach and 70% depleted reserves
 BAG_CAPACITY = 6.0           # how much food an adult can carry
 EAT_PER_TICK = 2.0           # how much an adult can eat in one tick
 FEED_PER_TICK = 1.5          # how much a parent can hand to a child in one tick
@@ -49,8 +50,21 @@ BURN_REST = 0.09
 BURN_WALK = 0.15
 BURN_GATHER = 0.13
 BURN_HUNT = 0.17
+BURN_MINE = 0.17
 PREGNANCY_EXTRA = 0.15       # +15% burn while pregnant
 NURSING_COST = 1.25          # making 1 meal of milk costs the mother 1.25 meals
+
+# ------------------------------------------------------------ shelter ---
+# Personal construction supplies are separate from food. One gathering turn yields one unit.
+MATERIAL_CAP = 4             # maximum of each resource a person can keep
+BUILD_WOOD = 2
+BUILD_STONE = 2
+REPAIR_WOOD = 1
+REPAIR_STONE = 1
+HOUSE_DAYS = 120             # lifetime without maintenance, losing warmth steadily
+REPAIR_DAYS = 60             # repair when at least this much wear has accumulated
+COLD_DISCOMFORT = 0.11       # full exposure feels like 10% hunger (0.1 + 0.1²)
+COLD_BURN = 0.06             # up to 6% more energy to stay warm
 
 # --------------------------------------------------------------- food ---
 BERRY_YIELD = 0.50           # meals per tick of gathering (small but certain)
@@ -89,26 +103,60 @@ MEAT_SPOIL_PER_DAY = 0.5     # share of the meat in a bag that goes bad each day
                              # A big kill is more than one person can eat before it spoils, which gives
                              # a reason to trade it. Set 0 and meat never spoils.
 
+# The granary: a shared store in the village. Food in it never goes bad, but it belongs to
+# nobody: anyone in the village (aged 5 or older) can take out as much as they can carry.
+# Everyone in the village sees how much is in it. Putting food in or taking some out is a main
+# action: it takes one tick, like eating or planting.
+GRANARY = True               # False = no granary
+GRANARY_AMOUNTS = (1, 2, 4)  # how much to put in or take out at once: up to this many meals of meat or
+                             # of berries. "As much as possible" is always an option too.
+GRANARY_START = 100.0        # the settlers' supplies: meals of berries in the granary when they arrive,
+                             # about 12 days' worth. Learning everything from nothing takes them weeks.
+
+# ---------------------------------------------------------------- gold ---
+# The gold mine: a fourth place to go. Gold can't be eaten and does nothing by itself. It never
+# goes bad, takes up no room in a bag and can be split into any amount. Villagers can offer
+# it or ask for it in a trade. Whether it's worth anything is up to them.
+GOLD_MINE = True             # False = no mine and no gold
+GOLD_PER_TICK = 1.0          # gold an adult digs up per tick of mining (children and old people dig less).
+                             # The mine never runs out.
+GOLD_AMOUNTS = (0.25, 1, 4)  # amounts of gold that can be offered or asked for in a trade
+
 # ------------------------------------------------------ trade and talk ---
 # Besides its main action, every turn a villager can say something, make an offer and
 # accept an offer. These take no time. "The person next to me" is a random other villager
 # in the same place, drawn again every turn.
 TRADE_AMOUNTS = (1, 2, 4)    # an offer gives (and asks for) nothing, or one of these amounts, in meals,
-                             # of meat or of berries. The person it is made to can accept it on their
-                             # next turn; it happens only if both still have the goods.
+                             # of meat or of berries (or an amount of gold, see above). The person it is
+                             # made to can accept it on their next turn; it happens only if both still
+                             # have the goods.
 N_SOUNDS = 4                 # sounds anyone can make, to the person next to them, their family there,
 SOUND_NAMES = ("ba", "ki", "mu", "to")   # or everyone there. They do nothing by themselves: any
                              # meaning is up to the villagers. (The names are labels for the report.)
 
 # --------------------------------------------------------------- mind ---
 # The only "rewards" are feelings: the drop (or rise) of discomfort.
-#   discomfort(hunger) = hunger + hunger**2   (hunger goes from 0 = full to 1 = starving;
+#   discomfort = hunger + hunger**2 + COLD_DISCOMFORT * cold (hunger goes from 0 = full to 1 = starving;
 #   the square makes being very hungry much worse than being a little hungry)
 # where the hunger feeling mixes an empty stomach and depleted body reserves (see above).
 # Each tick a villager feels  (discomfort before) - (discomfort after)
-# for its own hunger, plus EMPATHY times the same, averaged over its children.
+# for its own hunger and cold, plus EMPATHY times the hunger change averaged over its children.
 EMPATHY = 1.0
 FEELING_SCALE = 5.0          # just a unit conversion for the learning maths
+
+# Cumulative experiments: 0 original Q learner, 1 working memory, 2 learn the
+# world, 3 look ahead, 4 weight by confidence, 5 plan selectively.
+BRAIN_PHASE = 5
+WORKING_TURNS = 8
+MODEL_HIDDEN = 16
+MODEL_RATE = 0.35            # fraction of a one-step error to correct online
+MODEL_ERROR_RATE = 0.10      # smoothing for recent errors per action and place
+PLAN_HORIZON = 8
+PLAN_WIDTH = 2               # alternative continuations kept per first action
+PLAN_MIN_SAMPLES = 3         # real experiences of an action in this place
+PLAN_WEIGHT = 0.8            # upper bound on the share of the score from planning
+PLAN_INTERVAL = 8            # periodic reconsideration for established habits
+PLAN_CLOSE = 0.25            # reconsider closer calls more often (in Q units)
 
 HIDDEN = (32, 32)            # neurons in the two hidden layers of each brain part (SELF and CARE)
 DISCOUNT = 0.98              # how much the future matters (per tick): 0.98 means a brain looks
@@ -121,12 +169,13 @@ MEMORY_RECENT = 3000         # recent experiences each villager remembers...
 MEMORY_LIFELONG = 3000       # ...plus a random sample of moments from its whole life
 WATCH_MEMORY_SIZE = 4000     # recent things a child has watched its parents do
 MIN_MEMORIES = 64            # learning starts once a villager has this many
-LEARN_STEPS_PER_TICK = 3     # replays per tick while a brain is young...
-LEARN_EXTRA_UNTIL = 3000     # ...after this much own experience, one per tick
-N_STEP = 4                   # each memory links an action to the feelings of the next 4 ticks
+LEARN_STEPS_PER_TICK = 3     # replays per tick
+LEARN_EXTRA_UNTIL = float("inf")   # after this much own experience (in ticks), only one replay per tick. It was 3000
+                             # (1 year) until v0.03, but founders often starved with food in hand soon after
+N_STEP = 1                   # one turn of direct reward, then the discounted value of the next state
 TARGET_SMOOTHING = 0.01
 GRAD_CLIP = 5.0
-SURPRISE_LIMIT = 1.0          # how big a surprise (prediction error) can be counted in one lesson;
+SURPRISE_LIMIT = 2.0          # how big a surprise (prediction error) can be counted in one lesson;
                               # bigger surprises are capped so one odd moment can't scramble a brain
 
 # Curiosity: the chance of trying something random instead of the best-known
@@ -134,11 +183,14 @@ SURPRISE_LIMIT = 1.0          # how big a surprise (prediction error) can be cou
 CURIOSITY_FIRST_GEN = 1.0    # the first villagers know nothing, so they try everything
 CURIOSITY_CHILD = 0.3        # children are curious; it fades as they approach adulthood
 CURIOSITY_MIN = 0.02
+CURIOSITY_WANDER = 1         # when trying something random, "go somewhere else" counts as this many options,
+                             # shared equally between all the places. (With 0, each place counts as an option of
+                             # its own, so every place added makes beginners wander more and eat less.)
 CURIOSITY_FADE = 300         # ticks of own experience for curiosity to fade by ~63%
 # Desperation: when a villager gets very hungry, it becomes more willing
 # to try something different. Nothing says WHAT to try. Above DESPERATION_FROM hunger
 # the chance of an untested action climbs, up to DESPERATION at starvation.
-DESPERATION = 0.6
+DESPERATION = 0.30           # maximum exploration probability contributed by hunger
 DESPERATION_FROM = 0.6
 
 # Learning by watching: while a child is with a parent, it learns

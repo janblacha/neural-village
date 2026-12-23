@@ -10,4 +10,5 @@ results/
 
 live_seed*.html
 run_log_*.txt
+death_history_seed*.json
 *.log

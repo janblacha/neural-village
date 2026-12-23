@@ -25,7 +25,10 @@ def row_from_year_log(y):
     """One row of the page from an entry of Village.year_log."""
     return dict(year=y["year"], alive=y["alive_now"], children=y["children"], born=y["births"],
                 grew=y["came_of_age"], starved=y["starved_child"] + y["starved_adult"],
-                natural=y["old_age"], hunger=y["adult_hunger"], trades=y.get("trades", 0))
+                natural=y["old_age"], hunger=y["adult_hunger"], trades=y.get("trades", 0),
+                granary=sum(y.get("granary_now", [0])), gold=y.get("gold_mined", 0.0),
+                houses=y["houses"], repairs=y["repairs"], built=y["houses_built"],
+                cold=y["cold"], sheltered=y["sheltered"])
 
 
 def _minutes(s):
@@ -34,14 +37,19 @@ def _minutes(s):
 
 
 def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, finished=False,
-                    report_name=None, note=""):
+                    report_name=None, note="", budget=None):
     """rows: list of dicts made by row_from_year_log (or the same keys), oldest year first."""
     year = rows[-1]["year"] if rows else 0
     last = rows[-1] if rows else None
     total = lambda k: sum(r[k] for r in rows)
     done = min(year / years_total, 1.0) if years_total else 0.0
+    target = f"{years_total} years" if years_total else ""
+    if budget is not None:
+        done = max(done, min(1.0, elapsed_s / budget)) if budget > 0 else 1.0
+        target = f"{budget / 60:g} min limit · finishes the current year"
 
     if finished:
+        done = 1.0
         status = f"Finished after {year} years. Ran for {_minutes(elapsed_s)}."
         if report_name:
             status += f" <a href='{E(report_name)}'>Open the full report</a>."
@@ -54,7 +62,11 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
         status += " " + E(note)
 
     tiles = "".join([
-        tile("Year", f"{year} of {years_total}"),
+        tile("Year", f"{year} of {years_total}" if years_total else str(year)),
+        tile("Houses standing", fmt_num(last["houses"]) if last else "0"),
+        tile("Built so far", fmt_num(total("built")), f'{total("repairs"):,} repairs'),
+        tile("Sheltered", pct(last["sheltered"]) if last else "–", "share of time, last year"),
+        tile("Cold", pct(last["cold"]) if last else "–", "average, last year"),
         tile("Alive now", fmt_num(last["alive"]) if last else "8", f"{last['children']:.0f} of them children" if last else "the founders"),
         tile("Born so far", fmt_num(total("born")) if rows else "0"),
         tile("Grew up so far", fmt_num(total("grew")) if rows else "0", "reached adulthood"),
@@ -62,6 +74,8 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
         tile("Died of illness or old age", fmt_num(total("natural")) if rows else "0"),
         tile("Adult hunger", pct(last["hunger"]) if last else "–", "average, last year"),
         tile("Trades so far", fmt_num(sum(r.get("trades", 0) for r in rows)) if rows else "0"),
+        tile("In the granary now", fmt_num(last.get("granary", 0)) if last else "–", "meals"),
+        tile("Gold mined so far", fmt_num(sum(r.get("gold", 0) for r in rows)) if rows else "0"),
     ])
 
     chart = ""
@@ -77,7 +91,7 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
 <style>{CSS}{EXTRA_CSS}</style></head>
 <body><main>
 <h1>Village v{E(VERSION)} · live</h1>
-<p class="meta">World {seed} · {years_total} years</p>
+<p class="meta">World {seed} · {target}</p>
 <div class="bar"><div style="width:{100 * done:.1f}%"></div></div>
 <p class="status">{status}</p>
 <div class="tiles">{tiles}</div>
