@@ -1,4 +1,4 @@
-# Neural Village · v0.06 alpha
+# Neural Village · v0.08 alpha
 
 A small village of people whose behaviour is driven by neural networks that start
 out **completely random**. Nobody is told what to do, pre-trained, or rewarded for
@@ -7,9 +7,9 @@ hunger. They learn from changes in those feelings and from watching their parent
 
 ## What this project is for
 
-1. **Villagers have to stay capable of sensible behaviour in their world.** Hungry people with
-   food in their bag should eat it. If they forget how, their brains are at fault, and that gets
-   fixed. Every report starts with this check.
+1. **Check whether villagers can meet their needs.** Each report shows how many
+   people starved and how many still carried food when they died. The final-days
+   explorer lets you see which actions were possible and what each person predicted.
 2. **Everything else is an experiment.** New mechanics are added to see what the villagers do
    with them. How does it change their lives? How do they use it, or do they at all? Do they
    find uses nobody thought of? Ignoring it, a famine or a village dying out is a result, and
@@ -17,12 +17,63 @@ hunger. They learn from changes in those feelings and from watching their parent
 
 What changed in each version, and what the villagers did with it: [CHANGELOG.md](CHANGELOG.md).
 
+## Watch the village in 3D
+
+Double-click **`run_live.bat`** to open the Panda3D menu. Choose a speed and
+click **Start simulation** or press Enter. There is no time or year limit.
+The village runs until you stop it or everyone dies. Closing the menu before
+starting leaves your worlds untouched.
+
+**Stop** finishes the current year at full speed, even when paused, and saves
+the world and report. If you're paused exactly between years, Stop saves at
+that boundary. Wait for **World saved**. Use **Back to menu** to continue the
+same village at a speed of your choice, or close the viewer. Closing the
+viewer during a run also finishes the year and saves. Leave the console open
+until the viewer closes.
+
+| Control | Effect |
+| --- | --- |
+| Speed slider | Choose a target of 0.25 to 256 turns per second before or during a run |
+| Space / right arrow | Pause or resume / advance a single turn and pause |
+| 1, 2, 3, 4 | Select 1x, 4x, 16x or Max (as fast as the computer allows) |
+| Click a person / Tab / Esc | Inspect a villager / cycle through villagers / clear selection |
+| Hover or click a place label | See local resources or cycle through the people there |
+| Drag / wheel / Home | Pan / zoom / reset the camera |
+
+Each frame shows a completed turn. The place counts update immediately while
+the figures walk to their destinations. The simulation models four places.
+Paths, positions within clearings and travel animations are illustrative.
+Up to eight cottages are drawn. The house count always includes every standing
+house. Hunger is the current average across everyone alive. The inspector
+shows the selected person's last action and decision mode.
+
+The menu picks the first unused seed in `results/live` for a new world.
+Saves, reports and archives use that folder unless you specify `--out`.
+Checkpoints are saved every ten years. To continue later, use the seed
+shown in the window with `--resume`. A fresh run with an explicit seed
+replaces same-seed output in that folder.
+
+Supplying `--years` or `--minutes` starts the viewer immediately with the
+specified limit. Timed runs count paused time and finish the current year
+at the deadline.
+
+```
+run_live.bat --seed 7 --years 2
+run_live.bat --seed 7 --resume
+.venv\Scripts\python.exe run_simulation.py --live --seed 3
+```
+
+The launcher installs Panda3D on first use. For a manual Python setup,
+install `panda3d==1.10.16` alongside NumPy.
+Run `python tools/check_live_view.py --window` to exercise the native window,
+controls and save cycle with a temporary world.
+
 ## Running it
 
 Double-click **`run_simulation.bat`**. The first run sets up a private Python
-environment (needs Python 3 installed). It then simulates the village, printing one
-line per year, and opens a report in your browser when it's done (the default 100
-years took roughly 10 to 20 minutes in v0.03; v0.04 takes longer, because brains practise all their lives). Reports are saved in the `results` folder.
+environment using your Python 3 installation. The default run covers up to
+100 years. It prints one line per year and writes the report in `results`.
+Large villages and frequent planning both increase the time per year.
 
 While it runs, a **live progress page** opens in your browser
 (`results/live_seed1.html` for world 1). It shows the year, who is alive and the totals
@@ -33,7 +84,7 @@ Each seed is a different world (different people, different luck):
 ```
 run_simulation.bat --seed 7
 run_simulation.bat --years 60 --seed 3
-run_simulation.bat --minutes 60 --seed 1 --out "results\v0.06 seed 1 - 60 minutes"
+run_simulation.bat --minutes 60 --seed 1 --out "results\v0.08 seed 1 - 60 minutes"
 ```
 
 **Timed runs.** With `--minutes 60`, a new year can start only during the first hour.
@@ -42,8 +93,10 @@ starts just before simulation, includes checkpoints, and uses a monotonic clock.
 There is no default year cap in timed mode. Add `--years` to set one. The run can
 also end early if everyone dies. Use the same `--out` folder and seed with `--resume`
 to continue for another interval. A fresh run replaces same-seed files in its output folder.
-The new memory inputs change the saved network and replay shapes. Start fresh for
-v0.06 and keep earlier worlds in their own folders. Use the same brain phase on resume.
+**Existing worlds.** v0.08 reads v0.07 saves. Omit `--phase` on resume to keep
+the saved phase automatically, including in the live viewer. Explicitly choosing
+a different phase is rejected. Start a fresh world in a separate folder to try
+a different phase. Worlds from v0.06 and earlier have incompatible memory layouts.
 
 The whole world (every body, brain and memory) is saved in `results` every 10 years
 and at the end, as `world_seed<N>.sav`. To carry on where a world left off, add
@@ -83,11 +136,28 @@ State is measured before the turn unless a field ends in `_after` or `_after_tra
 Food is measured in meals. House condition, cold and hunger range from 0 to 1.
 The `scores` object gives the final scores of available main actions. The highest
 combined self and care Q value determines `habit`. After any planning the winner
-is `best`, while `action` includes exploration and copying. The `plan` mode means
+is `best`, while `action` includes retained intentions, exploration and copying. The `plan` mode means
 planning changed the winner and the villager acted on it. The history also records
 the deepest path searched and mean first-step confidence. Select **Planning
 changed the decision** in the report to inspect these turns. An offer or
 acceptance records intent and can still fall through.
+
+### Following an imagined sequence
+
+Select **Imagined a sequence** or **Followed an intention** in the final-days
+explorer. A forecast lists the best simulated path from that decision. The table
+compares it with actual decisions and post-turn measurements until death. An
+unselected path lost to a legal action without enough training examples. Beyond
+the first different action, predictions describe an alternative future.
+
+The command-line runner records every decision, including survivors, in
+`plans_seed<N>_from<tick>.jsonl.gz`. Resume starts another segment. Open with
+Python's `gzip.open(path, "rt", encoding="utf-8")`. The first JSON line names
+columns, option and place codes, decision modes, statuses and forecast fields.
+Later lines each contain one decision. Only fresh searches include a forecast.
+For a continuation, look up the same permanent person ID at `tick - path_offset`
+across segments. Bag fractions use adult bag capacity. Stomach and reserves use
+personal capacities. Relief includes empathy and the usual feeling scale.
 
 ## The world
 
@@ -112,8 +182,8 @@ stone and takes one turn. A new house gives full warmth. It wears out steadily o
 60 days of shelter. At zero, the house collapses and must be rebuilt.
 
 Each villager owns at most one house. Children under 15 use the warmest of their own and
-their living parents' homes. Nightly warmth is averaged over the day, so a trip into
-the forest doesn't remove the benefit. The owner's house and materials are lost at death.
+their living parents' or guardian's homes. Nightly warmth is averaged over the day,
+so a trip into the forest doesn't remove the benefit. Houses and materials can pass to heirs.
 Cold runs from zero in a new home to one without shelter. Full exposure adds 0.11 to
 discomfort and increases energy use by 6%. Both effects scale with exposure.
 The brains can sense supplies, house condition and cold. They get no points for building.
@@ -131,7 +201,7 @@ that, it empties and the village goes hungry. (`GAME_DEPLETION` in
 **Gardens.** Berries brought home can be eaten, or planted in your own plot in the
 village. Five days later each planted meal has become four, which only you can
 harvest. Ripe crop left in the ground slowly rots, a plot has room for six meals of
-seed, and when you die your garden goes to waste. Crops grow this fast because the
+seed. Heirs can take crops if they have plot space. Crops grow this fast because the
 villagers' brains look only about a week ahead: a crop that took months would be
 impossible for them to connect to the planting.
 
@@ -144,8 +214,8 @@ about 12 days while they work out how to live.
 
 **Gold.** Digging in the mine always gives gold, about one piece a tick. Gold can't be
 eaten and does nothing by itself. It never goes bad, takes up no room in a bag, and can be
-split: a villager can offer or ask for 0.25, 1 or 4 pieces in a trade. When someone dies,
-their gold is lost with them, like the food in their bag. Everybody can see the mine as a
+split: a villager can offer or ask for 0.25, 1 or 4 pieces in a trade. An heir
+can receive the owner's gold. Everybody can see the mine as a
 place to go, and sees how much gold they and the person next to them carry. Whether gold
 is worth anything is entirely up to them.
 
@@ -200,6 +270,24 @@ conceived only when the couple is healthy, well fed, and the youngest child is a
 least 3. People can fall ill, and they age, weaken and die of old age. Bushes regrow, and game gets scarce
 when over-hunted.
 
+### Guardians and estates
+
+An orphan under 15 joins a surviving adult's household. Step-parents and close
+relatives get priority, followed by adults with fewer dependents, then proximity
+and person ID. The guardian shares shelter and can feed the child, feel their
+hunger and serve as a teacher. Feeding is a learned choice. Milk still requires
+the birth mother. Guardianship ends at adulthood and can transfer after a death.
+Biological parent records survive adoption, deaths during pregnancy and slot reuse.
+
+Estates pass first to a partner, then children, current or former guardians and
+wards, then other relatives within three parent-child links. Ties use person ID.
+Heirs can keep one house, retaining the better one. Gold, supplies, bag space
+and plot space use the existing physical limits. Heirs must be of walking age
+to take food or crops. Unclaimed carried food goes to the granary if enabled.
+Unclaimed assets otherwise disappear. Crops keep their original ripening dates.
+The run JSON records transfers and guardians under `events`. These household rules
+are independent of the brain phase and can be disabled in the configuration.
+
 ## How a brain works
 
 Each villager has two small value networks, a **self** part that senses only
@@ -218,8 +306,13 @@ exploration to 30% at starvation. Young villagers can still be more curious.
 
 ### The predictive brain
 
-The default is phase 5. Each phase includes the preceding ones. Compare fresh
-worlds using the same seeds and number of years, with a different folder per phase.
+**Phase 7 is the default for new worlds.** Phase 8 remains an experiment.
+Across six matched seeds over 25 years, Phase 7 recorded 23 starvation deaths
+and Phase 8 recorded 38. Both finished with 151 villagers across the six
+seeds. See the [version history](CHANGELOG.md) for the full comparison.
+
+Each phase includes the preceding ones. Compare fresh worlds using the same
+seeds and number of years, with a different folder per phase.
 
 | `--phase` | What changes |
 |---|---|
@@ -229,10 +322,13 @@ worlds using the same seeds and number of years, with a different folder per pha
 | 3 | Compare sequences of main actions up to eight turns ahead |
 | 4 | Give uncertain predictions less influence at every step |
 | 5 | Reconsider established habits every eight decisions, or every four on close calls or surprising outcomes |
+| 6 | Retain intended steps, search every turn at severe hunger and replay significant experiences |
+| 7 | Keep predicted food transfers, stomach contents, digestion and energy use physically consistent |
+| 8 | Reduce the influence of long-term estimates near exhaustion and protect a predicted recovery from random exploration |
 
 ```
 run_simulation.bat --seed 1 --years 1 --phase 0 --out "results\baseline"
-run_simulation.bat --seed 1 --years 1 --phase 5 --out "results\predictive"
+run_simulation.bat --seed 1 --years 1 --phase 7 --out "results\predictive"
 ```
 
 Working memory holds each recent main choice, starting place and changes in body
@@ -250,11 +346,49 @@ choices are learned in aggregate. The model cannot see hidden world variables.
 The planner tries legal first actions with at least three experiences in that place.
 At each subsequent step it uses predicted senses to check physical constraints
 and keeps two promising paths per first action. It values the discounted drop in
-discomfort, including empathy, plus the learned continuation value. At most 80%
-of the first action's score comes from planning. From phase 4, few observations
+discomfort, including empathy, plus the learned continuation value. The first
+forecast has a maximum weight of 0.8 from phase 4 onward. Few observations
 or large recent errors reduce the weight of the forecast and every step beyond
 it. Confidence is a reliability estimate, not a probability of success. Curiosity
 and copying still apply. Imagined turns never enter the replay buffer.
+
+Phase 6 keeps the winning path between searches. Each intended step must still
+be legal. A different destination, significant sensory error, or a stronger
+competing preference can break the sequence. A fresh search replaces the old
+plan. Exploration and copying cancel it. At 75% hunger or higher every decision
+attempts a fresh search, even on an exploratory turn. Search needs at least one
+legal action with enough observed examples.
+
+Each villager also keeps four lifetime samples of up to 128 significant
+experiences each. These cover extreme hunger, large changes in personal
+discomfort, large changes in empathy and surprising model outcomes. Up to four
+of the usual 32 replay examples come from these samples. The original rewards
+and discount are preserved. Run `tools/check_intentions_and_families.py` for the
+new regression checks.
+
+**Phase 7** corrects a problem with imagining several turns in sequence.
+Previously a tiny predicted increase in bag contents during rest could make
+eating legal on the next imagined turn. A separate estimate of stomach
+fullness could then turn that trace of food into a substantial meal.
+
+The planner now tracks transfers in meals. Eating debits the bag and fills
+the stomach by the same amount. Digestion moves that food into reserves,
+then activity and cold consume energy. The same rules limit the real body
+and its forecast. The model still learns uncertain gains such as hunting.
+It can only spend visible stores and ripe crops, and it makes no advance
+assumption about gifts, feeding by someone else, new ripening, pregnancy or
+nursing costs. New observations can change the plan. No action gets a bonus.
+
+**Phase 8** also changes how villagers weigh the future during a hunger
+emergency. They count energy reserves plus food already in the stomach.
+One planning horizon of heavy activity in full cold costs about 1.44 adult
+meals at the default settings. Below twice that amount the planner gradually
+reduces the weight of long-term value estimates. At or below one horizon
+it compares the predicted changes in discomfort alone, still discounted by
+confidence and time. A random main choice can then be deferred if the selected
+forecast restores usable energy and avoids exhaustion along its entire path.
+Copying a caregiver can still override it. The report counts low-reserve
+searches and protected plans. The rewards used for learning are unchanged.
 
 **Decisions and predictions** in the report and `thinking` in the run JSON cover
 planning frequency, changed decisions, forecast errors by age, repeated travel,
@@ -264,6 +398,47 @@ return, including spoilage and trades. The repeated travel count starts on the
 fourth consecutive crossing between the same two places. Skipped meals count
 all other actions when eating was legal before trading with at least half a meal
 and 50% hunger. Age groups in the JSON are under 10, 10 to under 15 and adults.
+
+## Compare saved villages
+
+Use the same seeds, world settings and year limit for both groups. The following
+PowerShell example creates two fresh runs in separate folders, then generates
+a standalone dashboard from their JSON files.
+
+```powershell
+.\.venv\Scripts\python.exe run_simulation.py --phase 7 --seed 1 --years 5 --out results\trial7
+.\.venv\Scripts\python.exe run_simulation.py --phase 8 --seed 1 --years 5 --out results\trial8
+.\.venv\Scripts\python.exe tools\compare_survival.py --baseline results\trial7 --candidate results\trial8 --years 5 --html results\comparison.html --json results\comparison.json
+```
+
+Open `results/comparison.html` in a browser. Choose a trend and move the year
+slider to see the totals and each seed pair through that year. Supply multiple
+folders after either group option if needed. The seed sets must match unless
+you select an explicit subset, for example `--seeds 1 4 5`.
+
+A surviving village needs a complete log through the requested year. A village
+that died out stays in the totals with zero survivors and no further exposure.
+Starvation rates divide all starvation deaths by all person-years lived in each
+group, then multiply by 1,000. Severe hunger counts decisions at 75% hunger
+or higher per 1,000 decisions. Young children who cannot yet act contribute
+person-years but make no decisions. The same seed gives two villages a shared
+starting point. Their later random events can diverge as decisions change.
+
+## Regression checks
+
+After setup, run the checks from the project directory in PowerShell. Each
+script runs in its own process because some checks change simulation settings.
+
+```powershell
+foreach ($test in Get-ChildItem .\tools\check_*.py) {
+    & .\.venv\Scripts\python.exe -X utf8 $test.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Failed $($test.Name)" }
+}
+```
+
+For the two additional graphics tests, install Panda3D using the live launcher
+and run `.\.venv\Scripts\python.exe -X utf8 tools\check_live_view.py --window`.
+These tests open the viewer, exercise its controls and save to a temporary folder.
 
 ## Speed
 
@@ -292,16 +467,20 @@ about 15 seconds later, while the code is translated.
 | File | What's in it |
 |---|---|
 | `run_simulation.bat` | double-click to run |
+| `run_live.bat` and `village/viewer/` | Panda3D launcher, controls and village display |
 | `run_simulation.py` | runs the simulation and writes the report |
 | `village/config.py` | **every adjustable number**, with explanations |
 | `village/world.py` | the world: places, bodies, food, births, deaths, senses |
+| `village/household.py` | guardianship, kinship and inheritance |
 | `village/brain.py` | the brains: the neural networks and how they learn |
 | `village/prediction.py` | working memory, the learned physical model, planning and diagnostics |
+| `village/forecast.py` | food transfers, stomach and reserve limits in imagined futures |
 | `village/fast.py` | the fast version of the same brains (see Speed) |
 | `village/names.py` | the villagers' names: real ones from medieval Poland. Add your own here |
 | `village/report.py` | builds the HTML report |
 | `village/history.py` | records turns and exports death histories |
 | `village/history_view.py` | builds the interactive final days section |
 | `village/live.py` | builds the live progress page |
+| `tools/compare_survival.py` and `tools/survival_view.py` | matched-seed comparisons and the offline dashboard |
 | `tools/` | scripts used to test the simulation (checks of each rule, test-world runs and comparisons) |
 | `results/` | reports, raw data and saved worlds from your runs. Made on your computer, not part of the repository |

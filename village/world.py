@@ -8,12 +8,15 @@ villager makes comes out of its own brain.
 import gzip
 import os
 import pickle
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import names
 from .brain import Brains
 from .history import DeathHistory
+from .household import assign_guardians, inherit
+from .prediction import CONTINUE, ILLEGAL, MISMATCH, REVALUED, PROTECTED
 from .prediction import PLACE as PLACE_SENSE, extra_senses
 
 VILLAGE, BUSHES, FOREST, MINE = range(4)
@@ -77,7 +80,7 @@ TRADE_SENSES = [
 OBS_TRADE = len(BASE_SENSES)
 OBS_HEARD = OBS_TRADE + len(TRADE_SENSES)
 CHILD_SENSES = [6, 7]   # only the CARE part of the brain sees the children's hunger
-WORLD_VERSION = 6   # working memory changes the network and replay shapes
+WORLD_VERSION = 7   # personal plans, significant memories and household links
 
 
 def sense_names(cfg):
@@ -168,9 +171,34 @@ def main_mask(cfg, mask, loc, bag, berries, space, hollow, child_room, ripe, plo
     return mask
 
 
+def body_size(cfg, years):
+    """Relative to an adult, from birth to physical maturity."""
+    return 0.25 + 0.75 * np.minimum(years / cfg.ADULT_AGE, 1)
+
+
+def activity_rate(cfg, act, loc):
+    """Energy per adult before cold and pregnancy. Granary variants all cost rest."""
+    rate = np.full(len(act), cfg.BURN_REST)
+    rate[((act >= GO_VILLAGE) & (act <= GO_FOREST)) | (act == GO_MINE)] = cfg.BURN_WALK
+    rate[(act == FORAGE) | (act == PLANT) | ((act >= CHOP) & (act <= REPAIR))] = cfg.BURN_GATHER
+    rate[(act == FORAGE) & (loc == FOREST)] = cfg.BURN_HUNT
+    rate[act == DIG] = cfg.BURN_MINE
+    return rate
+
+
+def mouthful(cfg, size, bag, stomach):
+    return np.minimum.reduce([bag, cfg.EAT_PER_TICK * size,
+                              np.maximum(cfg.STOMACH_SIZE * size - stomach, 0.0)])
+
+
+def digested(cfg, size, stomach, energy):
+    return np.minimum.reduce([stomach, cfg.DIGEST_PER_TICK * size,
+                              np.maximum(cfg.ENERGY_MAX * size - energy, 0.0)])
+
+
 def imagined_mask(cfg, m, obs, n_actions):
     """Convert public predicted senses back to the units used by the action mask."""
-    size = 0.25 + 0.75 * np.minimum(obs[:, 5] * 60 / cfg.ADULT_AGE, 1)
+    size = body_size(cfg, obs[:, 5] * 60)
     bag = obs[:, 4] * cfg.BAG_CAPACITY
     room = (1 - obs[:, m.full]) * cfg.STOMACH_SIZE * size
     plot = (1 - obs[:, 11] - obs[:, 12]) * cfg.GARDEN_PLOT_SIZE
@@ -192,11 +220,11 @@ def clip(x, lo, hi):
 # hundreds of empty places.
 ROOM_STEP = 16
 PER_SLOT = ("alive pid sex age energy stomach bag bag_berries hunt_skill growing ripe loc time_here mother father "
-            "partner mother_pid father_pid preg preg_father gen curiosity0 neighbor offer_from offer_kind heard "
+            "partner mother_pid father_pid guardian preg preg_father preg_father_pid gen curiosity0 neighbor offer_from offer_kind heard "
             "n_said n_trades n_offers traded_away traded_in gold gold_mined gold_paid gold_got granary_in granary_out "
             "wood stone house prev_valid prev_obs prev_act prev_rew hist_obs hist_act "
             "hist_rew hist_len last_place reversals on_trip trip_forage trip_start").split()
-NOBODY = set("pid mother father partner mother_pid father_pid preg preg_father neighbor offer_from".split())
+NOBODY = set("pid mother father partner mother_pid father_pid guardian preg preg_father preg_father_pid neighbor offer_from".split())
 
 
 class Village:
@@ -229,11 +257,13 @@ class Village:
         self.time_here = np.zeros(N, np.int64)
         self.mother = np.full(N, -1, np.int64)      # slot of living mother, or -1
         self.father = np.full(N, -1, np.int64)
+        self.guardian = np.full(N, -1, np.int64)
         self.partner = np.full(N, -1, np.int64)
         self.mother_pid = np.full(N, -1, np.int64)  # for kinship (survives death)
         self.father_pid = np.full(N, -1, np.int64)
         self.preg = np.full(N, -1, np.int64)        # ticks until birth, -1 = not pregnant
         self.preg_father = np.full(N, -1, np.int64)
+        self.preg_father_pid = np.full(N, -1, np.int64)
         self.gen = np.zeros(N, np.int64)
         self.curiosity0 = np.zeros(N)
 
@@ -342,8 +372,7 @@ class Village:
 
     def size(self, age_ticks):
         """Body size relative to an adult (babies are a quarter of an adult)."""
-        a = age_ticks / self.TPY
-        return 0.25 + 0.75 * np.minimum(a / self.cfg.ADULT_AGE, 1.0)
+        return body_size(self.cfg, age_ticks / self.TPY)
 
     def emax(self, age_ticks):
         return self.cfg.ENERGY_MAX * self.size(age_ticks)
@@ -429,6 +458,7 @@ class Village:
         self.partner[s] = -1
         self.preg[s] = -1
         self.preg_father[s] = -1
+        self.preg_father_pid[s] = self.guardian[s] = -1
         self.gen[s] = gen
         self.curiosity0[s] = curiosity
         self.prev_valid[s] = False
@@ -460,7 +490,8 @@ class Village:
                    hunt_odds=float(self.hunt_odds(np.array([s]))[0]),
                    planted=0.0, harvested=0.0, first_plant_tick=None, first_harvest_tick=None,
                    reached_adulthood=age_ticks >= self.cfg.ADULT_AGE * self.TPY,
-                   partner_names=[], food_by_age={}, food_first_adult_year=0.0,
+                   partner_names=[], guardians=[], wards=[], step_parents=[], fed_wards=0.,
+                   food_by_age={}, food_first_adult_year=0.0,
                    sounds=[0] * self.cfg.N_SOUNDS, trades=0, offers=0, traded_away=0.0, traded_in=0.0,
                    first_trade_tick=None,
                    houses_built=0, repairs=0, wood_gathered=0, stone_gathered=0,
@@ -476,12 +507,14 @@ class Village:
         """Copy a villager's running tallies into their record."""
         r = self.people[self.pid[s]]
         r["sounds"] = [int(x) for x in self.n_said[s]]
+        r["significant_seen"] = self.brains.significant[s].tolist()
+        r["significant_replays"] = int(self.brains.replayed[s])
         r["trades"], r["offers"] = int(self.n_trades[s]), int(self.n_offers[s])
         r["traded_away"], r["traded_in"] = float(self.traded_away[s]), float(self.traded_in[s])
         for k in ("gold", "gold_mined", "gold_paid", "gold_got", "granary_in", "granary_out"):
             r[k] = float(getattr(self, k)[s])
 
-    def _kill(self, s, cause):
+    def _kill(self, s, cause, survivors=None):
         self._sync_record(s)
         self.history.freeze(self, s)
         self.offer_from[self.offer_from == s] = -1
@@ -492,15 +525,27 @@ class Village:
         rec["age_at_death"] = self.years(self.age[s])
         # food within reach when they died: in their bag, ripe in their garden, in the granary
         rec["food_left"] = [float(self.bag[s]), float(self.ripe[s]), float(self.granary.sum())]
+        single = survivors is None
+        if single:
+            survivors = self.alive.copy()
+            survivors[s] = False
+        partner = self.partner[s]
+        if partner >= 0 and survivors[partner]:
+            for child in rec["children"]:
+                self.people[child]["step_parents"].append(int(self.pid[partner]))
+        inherit(self, s, survivors)
+        self.bag[s] = self.bag_berries[s] = 0
         self.wood[s] = self.stone[s] = self.house[s] = 0
         self.alive[s] = False
         self.prev_valid[s] = False
-        self.growing[s] = 0.0          # an untended garden goes to waste
+        self.growing[s] = 0.0
         self.ripe[s] = 0.0
-        self.gold[s] = 0.0             # like the food in their bag, their gold is lost with them
-        for arr in (self.mother, self.father, self.partner, self.preg_father):
+        self.gold[s] = 0.0
+        for arr in (self.mother, self.father, self.guardian, self.partner, self.preg_father):
             arr[arr == s] = -1
         self.preg[s] = -1
+        if single:
+            assign_guardians(self)
 
     # ============================================================== senses
     def dependents(self):
@@ -508,7 +553,7 @@ class Village:
         N = self.N
         dep = np.zeros((N, N), bool)
         child = self.alive & (self.age < self.cfg.ADULT_AGE * self.TPY)
-        for par in (self.mother, self.father):
+        for par in (self.mother, self.father, self.guardian):
             cs = np.nonzero(child & (par >= 0))[0]
             dep[par[cs], cs] = True
         return dep
@@ -517,7 +562,7 @@ class Village:
         """fam[a, b] is True when a and b are close family: partners, or parent and child (any age)."""
         N = self.N
         fam = np.zeros((N, N), bool)
-        for par in (self.mother, self.father):
+        for par in (self.mother, self.father, self.guardian):
             c = np.nonzero(self.alive & (par >= 0))[0]
             fam[par[c], c] = True
         p = np.nonzero(self.alive & (self.partner >= 0))[0]
@@ -545,7 +590,7 @@ class Village:
     def cold(self):
         """Nightly shelter averaged over the day, even on trips to gather food."""
         warmth = self.house.copy()
-        for parent in (self.mother, self.father):
+        for parent in (self.mother, self.father, self.guardian):
             shares = (parent >= 0) & (self.age < self.cfg.ADULT_AGE * self.TPY)
             warmth[shares] = np.maximum(warmth[shares], self.house[parent[shares]])
         return 1.0 - warmth / self.house_life
@@ -675,15 +720,25 @@ class Village:
             self.cfg = self.brains.cfg = cfg
 
     @staticmethod
-    def load(path, cfg):
+    def load(path, cfg, *, use_saved_phase=False):
         """Load a world saved by save(). Only load files this program wrote itself."""
         with gzip.open(path, "rb") as f:
             v = pickle.load(f)
         if getattr(v, "version", 1) != WORLD_VERSION:
             raise ValueError("this world was saved by an older version of the simulation, "
                              "whose villagers have different senses and actions, so it can't be resumed")
-        if (v.brains.phase != cfg.BRAIN_PHASE or v.n_obs != len(sense_names(cfg))
+        if use_saved_phase:
+            # The CLI may have a newer default. Keep the saved learner without
+            # changing the caller's settings for the next new village.
+            cfg = SimpleNamespace(**{k: val for k, val in vars(cfg).items() if k.isupper()})
+            cfg.BRAIN_PHASE = v.brains.phase
+        if v.brains.phase != cfg.BRAIN_PHASE:
+            raise ValueError(f"saved phase {v.brains.phase} differs from requested phase {cfg.BRAIN_PHASE}. "
+                             "Omit --phase to use the saved phase")
+        if (v.n_obs != len(sense_names(cfg))
                 or v.branches != branch_sizes(cfg) or v.brains.N != cfg.MAX_POP
+                or (v.brains.intentions is not None and v.brains.intentions.path.shape[1] != cfg.PLAN_HORIZON)
+                or (v.brains.phase >= 6 and v.brains.CS != cfg.SALIENT_CAPACITY)
                 or (v.brains.model is not None and v.brains.model.hidden.shape[-1] != cfg.MODEL_HIDDEN)):
             raise ValueError("the saved brain phase or dimensions differ from the current configuration")
         v.cfg = v.brains.cfg = cfg
@@ -744,7 +799,7 @@ class Village:
         watcher = self.alive & (self.age < cfg.ADULT_AGE * TPY)
         w = np.nonzero(watcher)[0]
         if len(w):
-            m, f = self.mother[w], self.father[w]
+            m, f = np.maximum(self.mother[w], self.guardian[w]), self.father[w]
             m_ok = (m >= 0) & actor[np.maximum(m, 0)] & (self.loc[np.maximum(m, 0)] == self.loc[w])
             f_ok = (f >= 0) & actor[np.maximum(f, 0)] & (self.loc[np.maximum(f, 0)] == self.loc[w])
             pick_f = f_ok & (~m_ok | (rng.random(len(w)) < 0.5))
@@ -766,8 +821,10 @@ class Village:
                         copied[cs[copy]] = True
                         self.stats["mimicked"] += int(copy.sum())
         act = self.act_kind[ch[:, MAIN]]
-        self._decision_stats(a_slots, act, mask, copied, h_before)
+        self._decision_stats(a_slots, act, mask, copied, h_before, ch[:, MAIN])
         trace = self.history.begin(self, info, a_slots, ch, mask, copied)
+        if B.planning is not None:
+            B.intentions.executed(a_slots, copied[a_slots])
 
         # 3b. dealing and talking (they take no time)
         self._trade(ch, actor, info)
@@ -788,10 +845,8 @@ class Village:
         st["famished_with_food"] += int((famished & (self.bag >= 0.5)).sum())
         st["did_eat"] += int((could_eat & ((act == EAT) | (act == FEED))).sum())
 
-        moving = np.zeros(N, bool)
         for go, place in GO_TO.items():
             goes = actor & (act == go)
-            moving |= goes
             self.loc = np.where(goes, place, self.loc)
         for s in np.nonzero(actor & (act == GO_MINE))[0]:
             r = self.people[self.pid[s]]
@@ -895,9 +950,7 @@ class Village:
         smax = self.smax(self.age)
         eaters = np.nonzero(actor & (act == EAT))[0]
         if len(eaters):
-            amt = np.minimum.reduce([self.bag[eaters],
-                                     cfg.EAT_PER_TICK * self.size(self.age[eaters]),
-                                     np.maximum(smax[eaters] - self.stomach[eaters], 0.0)])
+            amt = mouthful(cfg, self.size(self.age[eaters]), self.bag[eaters], self.stomach[eaters])
             self.stomach[eaters] += amt
             trace["eaten"][eaters] = amt
             self._take_food(eaters, amt)
@@ -909,7 +962,7 @@ class Village:
 
         feeders = np.nonzero(actor & (act == FEED))[0]
         for p in rng.permutation(feeders):
-            kids = np.nonzero(info["here"][p])[0]
+            kids = np.nonzero(info["here"][p] & (smax - self.stomach > 0.05))[0]
             if len(kids) == 0:
                 continue
             c = kids[h_before[kids].argmax()]
@@ -920,6 +973,9 @@ class Village:
             trace["given"][p] = amt
             st["fed"] += amt
             self.people[self.pid[p]]["fed_children"] += amt
+            if self.guardian[c] == p:
+                st["ward_meals"] += float(amt)
+                self.people[self.pid[p]]["fed_wards"] += float(amt)
 
         self.bag_berries = clip(self.bag_berries, 0.0, np.maximum(self.bag, 0.0))
         self._use_granary(ch, np.nonzero(actor & ((act == PUT) | (act == TAKE)))[0], h_before)
@@ -930,19 +986,12 @@ class Village:
         st["exposure_ticks"] += int(self.alive.sum())
 
         # 5. bodies burn energy
-        rate = np.full(N, cfg.BURN_REST)
-        rate[moving] = cfg.BURN_WALK
-        rate[actor & (act == FORAGE) & (loc0 == BUSHES)] = cfg.BURN_GATHER
-        rate[actor & (act == FORAGE) & (loc0 == FOREST)] = cfg.BURN_HUNT
-        rate[actor & (act == DIG)] = cfg.BURN_MINE
-        rate[(act >= CHOP) & (act <= REPAIR)] = cfg.BURN_GATHER
-        rate[actor & (((act == FORAGE) & (loc0 == VILLAGE)) | (act == PLANT))] = cfg.BURN_GATHER
+        rate = activity_rate(cfg, act, loc0)
         size = self.size(self.age)
         burn = rate * size * np.where(self.preg >= 0, 1 + cfg.PREGNANCY_EXTRA, 1.0)
         burn *= 1 + cfg.COLD_BURN * cold
         # the stomach digests into the body (a full body stops digesting: you feel full)
-        digest = np.minimum.reduce([self.stomach, cfg.DIGEST_PER_TICK * size,
-                                    np.maximum(emax - self.energy, 0.0)]) * self.alive
+        digest = digested(cfg, size, self.stomach, self.energy) * self.alive
         self.stomach -= digest
         self.energy += digest - burn * self.alive
 
@@ -987,6 +1036,7 @@ class Village:
         self.loc[toddler] = VILLAGE
         just_adult = np.nonzero(self.alive & (self.age == cfg.ADULT_AGE * TPY))[0]
         for s in just_adult:
+            self.guardian[s] = -1
             r = self.people[self.pid[s]]
             r["reached_adulthood"] = True
             st["came_of_age"] += 1
@@ -1008,13 +1058,16 @@ class Village:
                             (self.stomach / self.smax(self.age))[a_slots], intake[a_slots] > 0)
         self._trip_stats(actor, loc0, moved)
         self.history.finish(self, trace, h_after, cold)
+        survivors = self.alive & ~(starved | old)
         for s in np.nonzero(starved)[0]:
             child = self.age[s] < cfg.ADULT_AGE * TPY
             st["starved_child" if child else "starved_adult"] += 1
-            self._kill(s, "starvation")
+            self._kill(s, "starvation", survivors)
         for s in np.nonzero(old)[0]:
             st["old_age"] += 1
-            self._kill(s, "old age" if ay[s] >= cfg.OLD_AGE_FROM else "illness or accident")
+            self._kill(s, "old age" if ay[s] >= cfg.OLD_AGE_FROM else "illness or accident", survivors)
+        if starved.any() or old.any() or len(just_adult):
+            assign_guardians(self)
 
         # 9. feelings: how much did discomfort drop (or rise) for me and my children?
         dD = self.discomfort(h_before) - self.discomfort(h_after)
@@ -1057,6 +1110,7 @@ class Village:
         alive = self.alive
         st["pop_ticks"] += alive.sum()
         st["child_ticks"] += (alive & (self.age < adult_t)).sum()
+        st["ward_ticks"] += int((alive & (self.guardian >= 0)).sum())
         st["orphan_ticks"] += int((alive & (self.age < adult_t) & (self.age >= cfg.WALK_AGE * TPY)
                                    & (self.mother < 0) & (self.father < 0)).sum())
         adults = alive & (self.age >= adult_t)
@@ -1288,13 +1342,20 @@ class Village:
         self.preg[preg] -= 1
         for m in np.nonzero(self.alive & (self.preg == 0))[0]:
             f = self.preg_father[m]
+            fid = int(self.preg_father_pid[m])
             self.preg[m] = -1
             self.preg_father[m] = -1
-            gen = 1 + max(self.gen[m], self.gen[f] if f >= 0 else 0)
+            self.preg_father_pid[m] = -1
+            father_gen = self.people[fid]["gen"] if fid >= 0 else (self.gen[f] if f >= 0 else 0)
+            gen = 1 + max(self.gen[m], father_gen)
             s = self._spawn(sex=int(self.rng.integers(2)), age_ticks=0, mother=m, father=f,
                             gen=gen, energy_frac=0.7, loc=self.loc[m],
                             curiosity=cfg.CURIOSITY_CHILD)
             if s >= 0:
+                if f < 0 and fid >= 0:
+                    self.father_pid[s] = fid
+                    self.people[self.pid[s]]["father"] = fid
+                    self.people[fid]["children"].append(int(self.pid[s]))
                 self.stats["births"] += 1
 
     def _conceptions(self, res):
@@ -1317,13 +1378,15 @@ class Village:
         for w in hit[:free]:
             self.preg[w] = int(cfg.PREGNANCY_YEARS * TPY)
             self.preg_father[w] = self.partner[w]
+            self.preg_father_pid[w] = self.pid[self.partner[w]]
 
     def _related(self, a, b):
         ma, fa, mb, fb = self.mother_pid[a], self.father_pid[a], self.mother_pid[b], self.father_pid[b]
         pa, pb = self.pid[a], self.pid[b]
         if (ma >= 0 and ma == mb) or (fa >= 0 and fa == fb):
             return True
-        return pa in (mb, fb) or pb in (ma, fa)
+        return (pa in (mb, fb) or pb in (ma, fa) or pa in self.people[pb]["guardians"]
+                or pb in self.people[pa]["guardians"])
 
     def _pairing(self):
         cfg = self.cfg
@@ -1342,7 +1405,7 @@ class Village:
                     break
 
     # ========================================================== statistics
-    def _decision_stats(self, actors, act, mask, copied, h):
+    def _decision_stats(self, actors, act, mask, copied, h, option):
         st, b = self.stats, self.brains
         st["decisions"] += len(actors)
         opportunity = actors[mask[actors, EAT] & (h[actors] >= HUNGRY) & (self.bag[actors] >= 0.5)]
@@ -1350,7 +1413,19 @@ class Village:
         st["eat_skipped"] += int((act[opportunity] != EAT).sum())
         if b.planning is not None:
             habit, depth, trust = b.planning
-            used = (depth > 0) & ~copied[actors]
+            used = (depth > 0) & ~copied[actors] & ~b.main_decision[2]
+            book = b.intentions
+            emergency = book.emergency[actors]
+            st["emergencies"] += int(emergency.sum())
+            st["emergency_searches"] += int((emergency & (depth > 0)).sum())
+            status = book.status[actors]
+            if b.phase >= 8:
+                st["low_reserve_searches"] += int(book.low_reserve[actors].sum())
+                st["protected_plans"] += int(((status == PROTECTED) & ~copied[actors]).sum())
+            continued = (status == CONTINUE) & ~copied[actors]
+            st["continued"] += int(continued.sum())
+            st["intent_changed"] += int((continued & (option[actors] != habit)).sum())
+            st["abandoned"] += int(((status == ILLEGAL) | (status == MISMATCH) | (status == REVALUED)).sum())
             st["planned"] += int(used.sum())
             st["changed"] += int((used & (habit != b.main_decision[1])).sum())
             st["plan_depth"] += int(depth[used].sum())
@@ -1381,6 +1456,10 @@ class Village:
         self._early_gath = 0.0
         self.stats = dict(actions=[0] * N_ACT, where=[0] * N_PLACES, berries=0.0, meat=0.0, mimicked=0,
                           forecasts=np.zeros((3, 7)), decisions=0, planned=0, changed=0, plan_depth=0,
+                          emergencies=0, emergency_searches=0, continued=0, intent_changed=0, abandoned=0,
+                          low_reserve_searches=0, protected_plans=0,
+                          placements=0, ward_meals=0., ward_ticks=0, inherited_houses=0, inherited_food=0.,
+                          estate_deposits=0.,
                           plan_confidence=0., food_trips=0, trip_gain=0., loop_turns=0,
                           eat_available=0, eat_skipped=0,
                           eaten=0.0, fed=0.0, hunt_ticks=0, kills=0, births=0,
@@ -1451,10 +1530,16 @@ class Village:
                    granary_hungry=st["granary_hungry"].tolist(), orphans=st["orphan_ticks"] / TPY,
                    gold_flow=st["gold_flow"].tolist(),
                    alive_now=int(self.alive.sum()))
+        row["households"] = {k: st[k] for k in ("placements", "ward_meals", "ward_ticks", "inherited_houses",
+                                              "inherited_food", "estate_deposits")}
         row["thinking"] = {k: st[k] for k in ("decisions", "planned", "changed", "plan_depth",
+                           "emergencies", "emergency_searches", "continued", "intent_changed", "abandoned",
                            "plan_confidence", "food_trips", "trip_gain", "loop_turns", "eat_available",
                            "eat_skipped", "exposure_ticks")}
         row["thinking"]["forecasts"] = st["forecasts"].tolist()
+        if self.brains.phase >= 8:
+            row["thinking"].update(low_reserve_searches=st["low_reserve_searches"],
+                                   protected_plans=st["protected_plans"])
         self.year_log.append(row)
         for s in np.nonzero(self.alive)[0]:
             self._sync_record(s)

@@ -6,6 +6,111 @@ what each change did to the villages.
 
 The version number is shown at the top of every report.
 
+## v0.08 alpha · 2026-12-28
+
+### Food forecasts and the default brain
+
+**New worlds use Phase 7.** A planner in Phase 6 could imagine a trace of
+food appearing in an empty bag during rest and then count it as a large meal.
+Phase 7 tracks food through the bag, stomach and energy reserves across the
+whole plan. Eating moves the same amount out of the bag and into the stomach.
+Villagers still learn how much food an uncertain activity might yield.
+
+Phase 8 remains available with `--phase 8`. As usable energy runs low,
+villagers give less weight to learned long-term values. They can defer
+random exploration when a forecast shows a safe recovery. Both phases
+keep the same rewards and the same costs for hunger and cold.
+
+### Six matched seeds through year 25
+
+Each column covers seeds 1–6. Rates use the total time people lived across
+all six villages. The Phase 6 village on seed 5 died out in year 20 and
+contributed zero survivors and no further person-years.
+
+| Measure | Phase 6 | Phase 7 | Phase 8 |
+| --- | ---: | ---: | ---: |
+| Alive at year 25 | 68 | 151 | 151 |
+| Villages that died out | 1 | 0 | 0 |
+| Births | 74 | 135 | 154 |
+| Reached adulthood | 29 | 53 | 56 |
+| Adults who starved | 35 | 12 | 20 |
+| Children who starved | 13 | 11 | 18 |
+| Total starvation deaths | 48 | 23 | 38 |
+| Person-years | 1,465.3 | 2,653.3 | 2,866.7 |
+| Starvation deaths per 1,000 person-years | 32.76 | 8.67 | 13.26 |
+| Decisions at 75% hunger or higher per 1,000 decisions | 3.62 | 1.96 | 3.71 |
+
+Phase 8 had fewer starvation deaths through year 20, with 11 against
+Phase 7's 18. Over the last five years, Phase 8 added 27 deaths from
+starvation and Phase 7 added five. Two villages accounted for 21 of those
+27 deaths, with 13 on seed 2 in year 24 and eight on seed 6 in year 25.
+
+Phase 7 had the lowest starvation rate and the fewest decisions under
+severe hunger, so it is the default. Six seeds give a limited picture of
+rare famines. Matching seeds aligns starting conditions, and later random
+events can diverge as villagers make different choices.
+
+### Viewing, comparing and resuming worlds
+
+- Open `run_live.bat` for the Panda3D viewer. Choose a speed, pause, step
+  through turns or inspect a villager. Stopping finishes the current year
+  and saves the world.
+- Resume a v0.07 or v0.08 world without specifying `--phase` to keep its
+  original brain phase in either runner.
+- Use `tools/compare_survival.py` to pair saved villages by seed, export
+  JSON and build an offline HTML dashboard with a year slider, selectable
+  trends and per-village results. The [README](README.md#compare-saved-villages)
+  includes the commands for generating a comparison and running the checks.
+
+## v0.07 alpha · 2026-12-23
+
+### Decisions and learning
+
+Phase 6 is the default. Villagers can follow an imagined sequence across turns.
+They reconsider when a step becomes impossible, the outcome differs from the
+forecast or another option becomes more attractive. At 75% hunger or higher
+they attempt a fresh search every turn. Exploration and copying remain possible.
+
+Each brain keeps a sample of experiences involving severe hunger, a large
+change in personal or child discomfort, or a surprising outcome. Up to four
+of these memories enter each training batch with their original rewards.
+The costs of hunger and cold are unchanged.
+
+### Guardians and inheritance
+
+Orphans under 15 can join another household, with priority for step-parents
+and relatives. A guardian shares shelter and can learn to feed a ward. Families
+can inherit houses, supplies, food, crops and gold. Biological parent records
+survive deaths during pregnancy and the reuse of a villager's slot.
+
+### Records
+
+The runner saves a compressed decision log for everyone, including survivors.
+Each fresh search records its best simulated path. The final-days explorer
+compares the predictions with subsequent actions and outcomes. Run JSON includes
+guardian appointments and estate transfers. Start a fresh v0.07 world because
+the new memory and family records change the save format.
+
+### Fresh 60-minute session
+
+| Seed | Years | Births | Reached adulthood | Starved | Other deaths | Alive at end |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 78 | 16 | 13 | 20 | 4 | 0 |
+| 2 | 38 | 18 | 8 | 11 | 3 | 12 |
+
+Seed 2 used the remaining time after seed 1 died out. Its last year started
+26.8 seconds before the shared cutoff and finished 7.0 seconds after it.
+Across 2,798,709 decisions, villagers followed 1,005,578 steps from earlier
+plans. All 10,402 turns at or above 75% hunger included a fresh search.
+Guardians fed four children 202.6 meals across six assignments. Heirs took
+over 27 houses.
+
+When planning changed the decision to go home, villagers arrived at least
+50% hungry with half a meal or more and had a next turn in 1,859 cases.
+Of those, 1,059 forecasts specified eating next and villagers did so 978
+times (92.4%). The two worlds ran for different lengths of time. This session
+does not isolate the effect of any one change.
+
 ## v0.06 alpha · 2026-12-23
 
 ### The predictive brain

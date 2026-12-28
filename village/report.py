@@ -12,6 +12,7 @@ import numpy as np
 from . import VERSION
 from .history_view import history_panel
 from .prediction import PHASES, ERROR_FIELDS, summary
+from .brain import SALIENT_KINDS
 from .world import (ACTION_NAMES, REST, GO_VILLAGE, GO_BUSHES, GO_FOREST, GO_MINE, DIG, FORAGE, EAT, FEED, PLANT,
                     CHOP, QUARRY, BUILD, REPAIR, PUT, TAKE, N_ACT, AUDIENCES, CONTEXTS, REACTIONS,
                     sense_names, branch_sizes, offer_table, describe_offer)
@@ -249,13 +250,24 @@ def thinking_panel(v):
     measures = [
         ["Planning changed the choice", share(a["changed_share"]), f'{a["changed"]:,} of {a["decisions"]:,} decisions'],
         ["Decisions using planning", f'{a["planned"]:,}', 'Excludes copying and exploration'],
+        ["Emergency searches", f'{a["emergency_searches"]:,} / {a["emergencies"]:,}',
+         f'At least {v.cfg.EMERGENCY_HUNGER:.0%} hunger, including exploratory turns'],
+        ["Earlier intention followed", f'{a["continued"]:,}', f'{a["intent_changed"]:,} differed from habit'],
+        ["Plans abandoned after checking", f'{a["abandoned"]:,}', "Illegal step, surprise or competing value"],
         ["Mean search depth", fmt_num(a["average_depth"], 2), "Longest path per decision, in turns"],
         ["Mean confidence", share(a["confidence"]), "Reliability of first steps considered"],
         ["Net meals per food trip", fmt_num(a["meals_per_trip"], 3), f'{a["food_trips"]:,} completed trips'],
         ["Repeated travel", share(a["loop_share"]), f'{a["loop_turns"]:,} turns from the fourth crossing onwards'],
         ["Skipped meals when hungry", share(a["skipped_share"]),
          f'{a["eat_skipped"]:,} of {a["eat_available"]:,} opportunities'],
+        ["Severe hunger", fmt_num(a["severe_per_1000"], 2), "Turns at 75% hunger or higher per 1,000 decisions"],
+        ["Severe hunger with food", f'{a["severe_with_food"]:,} / {a["severe_turns"]:,}',
+         "At least half a meal carried after trading, in any location"],
         ["Starvation deaths", fmt_num(a["starvation_per_1000"], 1), "Per 1,000 person-years, all ages"]]
+    if v.brains.phase >= 8:
+        measures.extend([
+            ["Low-reserve searches", f'{a["low_reserve_searches"]:,}', "Less reliance on long-term estimates"],
+            ["Recovery plans protected", f'{a["protected_plans"]:,}', "Random main choice deferred at critical reserves"]])
     panel = (f'<p><b>Phase {v.brains.phase} · {PHASES[v.brains.phase]}</b></p>'
              + table(["Measure", "Result", "Coverage"], measures)
              + '<p>Food trips start at home, include gathering or hunting away and end on return. '
@@ -263,6 +275,10 @@ def thinking_panel(v):
                'Repeated travel counts consecutive crossings back and forth between the same two places. '
                'Skipped meals count other choices, including feeding a child, when eating was legal '
                'before trade with at least half a meal and 50% hunger.</p>')
+    if v.brains.phase >= 7:
+        panel += ('<p>Forecasts track food through the bag, garden, granary, stomach and body reserves. '
+                  'Villagers estimate uncertain gains from experience. They cannot count on unseen supplies, '
+                  'other people feeding them, or gifts arriving during the plan.</p>')
     if v.brains.model is not None:
         rows = []
         for label, group in zip(("Under 10", f"10 to under {v.cfg.ADULT_AGE}", "Adults"), a["by_age"]):
@@ -273,6 +289,34 @@ def thinking_panel(v):
                   'show mean absolute error in normalized senses, so smaller is better. A dash means no samples.</p>'
                   + table(["Age", "Forecasts", "Destination", "Bag", "Reserves", "Stomach", "Cold",
                            "Child discomfort"], rows))
+    if v.brains.phase >= 6:
+        counts = np.sum([p["significant_seen"] for p in v.people], axis=0)
+        replayed = sum(p["significant_replays"] for p in v.people)
+        panel += ('<h3>Significant memories</h3>'
+                  + table(["Experience", "Transitions seen"], [[k, fmt_num(n)] for k, n in zip(SALIENT_KINDS, counts)])
+                  + f'<p>{replayed:,} replay samples came from these personal memories. '
+                    'Each category retains a lifetime sample. Replays use the original feelings.</p>')
+    total = lambda k: sum(y["households"][k] for y in v.year_log)
+    panel += (f'<h3>Guardians and inheritance</h3><p>{total("placements"):,} guardianship assignments, '
+              f'{total("ward_meals"):,.1f} meals given to wards, {total("inherited_houses"):,} houses transferred, '
+              f'{total("inherited_food"):,.1f} meals passed directly to heirs and '
+              f'{total("estate_deposits"):,.1f} meals deposited in the granary from estates.</p>')
+    name = lambda pid: v.people[pid]["name"]
+    events = []
+    for event in v.events:
+        year = event["tick"] // v.TPY + 1
+        if event["kind"] == "guardian":
+            events.append([year, "Guardian assigned", name(event["child"]), name(event["guardian"])])
+        elif event["kind"] == "estate":
+            for assets in event["transfers"]:
+                items = ", ".join(f"{n:.2f} {k.replace('_', ' ')}" for k, n in assets.items() if k != "heir")
+                events.append([year, items, name(event["person"]), name(assets["heir"])])
+            if event["granary"]:
+                events.append([year, f'{event["granary"]:.2f} meals', name(event["person"]), "Granary"])
+    if events:
+        panel += ('<details><summary>Household events</summary>'
+                  + table(["Year", "Event or assets", "Child or deceased", "Guardian or recipient"], events)
+                  + '</details>')
     return panel
 
 
@@ -298,16 +342,12 @@ def write_report(v, cfg, out_dir):
     gens = max(p["gen"] for p in people) + 1
     peak = max((y["alive_now"] for y in ylog), default=len(alive_end))
     full_lives = [p for p in people if age_of(p) >= 60]
-    # can the village go on? it needs a man and a woman (or girl) who could ever become a couple:
-    # she is young enough, they are under 15 years apart, and they are not parent and child or siblings
-    def could_pair(w, m):
-        kin = ((w["mother"] >= 0 and w["mother"] == m["mother"])
-               or (w["father"] >= 0 and w["father"] == m["father"])
-               or w["pid"] == m["mother"] or m["pid"] == w["father"])
-        return (w["sex"] == "F" and m["sex"] == "M" and age_of(w) < cfg.FERTILE_AGE[1]
-                and abs(w["born"] - m["born"]) < 15 * TPY and not kin)
-
-    can_continue = any(could_pair(w, m) for w in alive_end for m in alive_end)
+    # Include existing pregnancies and use the same family exclusions as pairing.
+    women = np.flatnonzero(v.alive & (v.sex == 0) & (v.age < cfg.FERTILE_AGE[1] * TPY))
+    men = np.flatnonzero(v.alive & (v.sex == 1))
+    can_continue = np.any(v.alive & (v.preg >= 0)) or any(
+        abs(v.age[w] - v.age[m]) < 15 * TPY and not v._related(w, m)
+        for w in women for m in men)
 
     food_total = sum(y["berries"] + y["meat"] + y.get("harvested", 0.0) for y in ylog)
     garden_share = sum(y.get("harvested", 0.0) for y in ylog) / max(food_total, 1e-9)
@@ -334,25 +374,20 @@ def write_report(v, cfg, out_dir):
                 f"left, and no two of them could have children together. So far, {lived}.")
     else:
         fate = f"<b>The village is alive</b> after {years_run} years, with {len(alive_end)} people. So far, {lived}."
-    # (the first two years don't count: the founders start out knowing nothing)
-    later = ylog[2:]
-    turns = sum(sum(y["where"]) for y in later)
-    famished = sum(y.get("famished_with_food", 0) for y in later) / max(turns, 1)
-    past5 = [p for p in starved if p["age_at_death"] >= cfg.WALK_AGE and p["died"] >= 2 * TPY]
-    with_food = [p for p in past5 if p.get("food_left", [0])[0] >= 0.5]
-    # sensible: hardly any time spent badly hungry while carrying food, and few people starving that way.
-    # (In 8 test villages without granary or mine: 0.5 of 1,000 turns, and 0.1 deaths per 100 people a year.)
-    fine = famished < 0.002 and len(with_food) <= max(1, 0.005 * sum(y["population"] for y in later))
-    sense = (f"They spent {1000 * famished:.1f} of every 1,000 turns badly hungry while carrying food. "
-             + (f"{len(past5)} {'person' if len(past5) == 1 else 'people'} over {cfg.WALK_AGE} starved, "
-                f"{len(with_food)} of them with food still in their bag."
-                if past5 else f"Nobody over {cfg.WALK_AGE} starved.")
-             + " (Years 1 and 2 don't count: the founders start out knowing nothing.)")
-    if len(ylog) <= 2:
-        fine, sense = True, "Too early to say: the founders start out knowing nothing."
+    # Count the full run. A low rate of carrying food while hungry can also
+    # indicate starvation with an empty bag, so report both outcomes.
+    independent = [p for p in starved if p["age_at_death"] >= cfg.WALK_AGE]
+    with_food = sum(p["food_left"][0] >= 0.5 for p in independent)
+    exposure = sum(y["thinking"]["exposure_ticks"] for y in ylog) / TPY
+    rate = 1000 * len(starved) / exposure if exposure else None
+    sense = (f"<b>Starvation across all years</b> · {len(starved)} deaths in {exposure:,.1f} person-years "
+             f"({fmt_num(rate, 1)} per 1,000).")
+    if independent:
+        sense += (f" Among those who starved at age {cfg.WALK_AGE} or older, "
+                  f"{with_food} of {len(independent)} carried at least half a meal at death. "
+                  "Food in a bag can only be eaten in the village.")
     verdict = (f"<div class='verdict'><div>{fate}</div></div>"
-               f"<div class='verdict {'' if len(ylog) <= 2 else 'good' if fine else 'bad'}'><span class='icon'>{'' if len(ylog) <= 2 else '&#10003;' if fine else '&#10007;'}</span>"
-               f"<div><b>{'' if len(ylog) <= 2 else 'They act sensibly.' if fine else 'Something is wrong with how they act.'}</b> {sense}</div></div>")
+               f"<div class='verdict'><div>{sense}</div></div>")
 
     tiles = "".join([
         tile("Years simulated", fmt_num(years_run)),
@@ -572,7 +607,7 @@ def write_report(v, cfg, out_dir):
             y_max=1.0, y_fmt=pct, tip_fmt=pct))
         charts.append(line_chart(
             "Construction and upkeep",
-            "Each year’s building work and losses from wear. Houses also disappear when their owner dies.",
+            "Each year’s building work and losses from wear. A house can pass to an heir.",
             xs, [("Built", [y["houses_built"] for y in ylog]), ("Repairs", [y["repairs"] for y in ylog]),
                  ("Collapsed", [y["collapsed"] for y in ylog])]))
         if cfg.GRANARY:
@@ -632,8 +667,7 @@ def write_report(v, cfg, out_dir):
 
         charts.append(line_chart(
             "Parents feeding children",
-            "Meals handed from parents to their children per child per day. No one is rewarded for this; "
-            "parents do it because a hungry child makes them feel bad.",
+            "Meals given by parents and guardians per child per day. Caregivers feel the child's hunger.",
             xs, [("Meals given per child", [y["fed"] / max(y["children"], 1e-9) / cfg.DAYS_PER_YEAR
                                             if y["children"] > 0.5 else None for y in ylog])],
             tip_fmt=lambda v: fmt_num(v, 2), y_fmt=dec))
@@ -924,7 +958,7 @@ def write_report(v, cfg, out_dir):
                       if cfg.GRANARY else "This run had no granary."),
         gold_text=(f"Mining always gives gold ({cfg.GOLD_PER_TICK:g} a tick for an adult). It can't be eaten and does nothing by "
                    f"itself. It never goes bad, takes up no room in a bag, and can be offered or asked for in a trade, in amounts "
-                   f"of {', '.join(str(a) for a in cfg.GOLD_AMOUNTS)}. When someone dies, their gold is lost with them. Whether gold "
+                   f"of {', '.join(str(a) for a in cfg.GOLD_AMOUNTS)}. Gold can pass to an heir. Whether gold "
                    f"is worth anything is up to the villagers." if cfg.GOLD_MINE else "This run had no gold mine."),
         spoil_text=(f"About {pct(cfg.MEAT_SPOIL_PER_DAY)} of the meat in a bag goes bad each day, while berries keep. "
                     "A kill is more meat than one person can eat before it spoils, so a hunter who gets rid of the "
@@ -958,8 +992,6 @@ h1{font-size:28px;margin:0 0 4px}h2{font-size:20px;margin:40px 0 12px}h3{font-si
 .meta{color:var(--ink2);margin:0 0 20px}
 .verdict{display:flex;gap:12px;align-items:flex-start;background:var(--surface);border:1px solid var(--border);
 border-radius:10px;padding:14px 16px;margin:12px 0 20px}
-.verdict .icon{font-size:20px;line-height:1.2;font-weight:700}
-.verdict.good .icon{color:var(--good)}.verdict.bad .icon{color:var(--bad)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .tile{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
 .tlabel{color:var(--ink2);font-size:13px}.tval{font-size:26px;font-weight:600;margin-top:2px}
@@ -1074,9 +1106,9 @@ whether hunting tends to work out for them. Every kill also makes game scarcer, 
 experts included, shrink with it.</p>
 
 <p><b>Gardens.</b> Instead of eating the berries they bring home, villagers can plant them in their own plot in
-the village. After {grow} days a planted meal of berries has become {yield_} meals, which only the planter can
-harvest. Ripe crop left in the ground slowly rots, a plot has room for {plot} meals of seed, and when its owner
-dies, whatever is in it goes to waste. Planting gives no good feeling: it means less food now, in exchange for
+the village. After {grow} days a planted meal of berries has become {yield_} meals, which the owner can
+harvest. Ripe crop left in the ground slowly rots. A plot has room for {plot} meals of seed. When its owner
+dies, crops can transfer to heirs with plot space. Planting means less food now, in exchange for
 more food in a few days.</p>
 
 <p><b>Trade.</b> Every tick, each villager is next to one random other person in the same place. It can offer

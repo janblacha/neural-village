@@ -95,7 +95,7 @@ GROW_DAYS = 5                # planted berries ripen after this many days...
 GROW_YIELD = 4.0             # ...into this many times as much food
 HARVEST_PER_TICK = 2.0       # how fast an adult picks their own ripe crop (children are slower)
 CROP_SPOIL_PER_DAY = 0.02    # ripe crop left in the ground rots away at this rate
-# Only the planter can harvest a plot; when they die, whatever is in it goes to waste.
+# Only the owner can harvest a plot. An heir may take over crops that fit.
 # (The brains look only about a week ahead, so crops that took months to grow
 #  could never be connected to the planting. See DISCOUNT below.)
 
@@ -145,8 +145,10 @@ EMPATHY = 1.0
 FEELING_SCALE = 5.0          # just a unit conversion for the learning maths
 
 # Cumulative experiments: 0 original Q learner, 1 working memory, 2 learn the
-# world, 3 look ahead, 4 weight by confidence, 5 plan selectively.
-BRAIN_PHASE = 5
+# world, 3 look ahead, 4 weight by confidence, 5 plan selectively,
+# 6 keep intentions, reconsider emergencies and replay significant transitions,
+# 7 conserve food in forecasts, 8 reduce reliance on habits near exhaustion.
+BRAIN_PHASE = 7
 WORKING_TURNS = 8
 MODEL_HIDDEN = 16
 MODEL_RATE = 0.35            # fraction of a one-step error to correct online
@@ -154,9 +156,18 @@ MODEL_ERROR_RATE = 0.10      # smoothing for recent errors per action and place
 PLAN_HORIZON = 8
 PLAN_WIDTH = 2               # alternative continuations kept per first action
 PLAN_MIN_SAMPLES = 3         # real experiences of an action in this place
-PLAN_WEIGHT = 0.8            # upper bound on the share of the score from planning
+PLAN_WEIGHT = 0.8            # maximum first-step forecast weight before discounting future values
 PLAN_INTERVAL = 8            # periodic reconsideration for established habits
 PLAN_CLOSE = 0.25            # reconsider closer calls more often (in Q units)
+EMERGENCY_HUNGER = 0.75      # attempt a fresh search on every turn in this range
+INTENT_ERROR = 0.35          # abandon paths when observed outcomes diverge
+INTENT_MARGIN = 0.3          # how much the value gap may widen (scaled by confidence)
+SALIENT_CAPACITY = 128       # lifetime reservoir per kind of significant event
+SALIENT_REPLAY = 4           # up to this many samples in each regular batch
+SALIENT_CHANGE = 0.15        # absolute change in own or perceived child discomfort
+SALIENT_SURPRISE = 0.6       # one-step model error
+GUARDIANSHIP = True
+INHERITANCE = True
 
 HIDDEN = (32, 32)            # neurons in the two hidden layers of each brain part (SELF and CARE)
 DISCOUNT = 0.98              # how much the future matters (per tick): 0.98 means a brain looks

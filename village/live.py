@@ -43,7 +43,7 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
     last = rows[-1] if rows else None
     total = lambda k: sum(r[k] for r in rows)
     done = min(year / years_total, 1.0) if years_total else 0.0
-    target = f"{years_total} years" if years_total else ""
+    target = f"{years_total} years" if years_total else "No time limit"
     if budget is not None:
         done = max(done, min(1.0, elapsed_s / budget)) if budget > 0 else 1.0
         target = f"{budget / 60:g} min limit · finishes the current year"
@@ -85,6 +85,8 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
                            xs, [("Alive", [r["alive"] for r in rows])])
 
     refresh = "" if finished else f"<meta http-equiv='refresh' content='{REFRESH_SECONDS}'>"
+    progress = (f'<div class="bar"><div style="width:{100 * done:.1f}%"></div></div>'
+                if years_total or budget is not None or finished else "")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {refresh}<title>{'Finished' if finished else f'Year {year}'} – village seed {seed}</title>
@@ -92,7 +94,7 @@ def write_live_page(path, seed, years_total, rows, elapsed_s=0.0, left_s=None, f
 <body><main>
 <h1>Village v{E(VERSION)} · live</h1>
 <p class="meta">World {seed} · {target}</p>
-<div class="bar"><div style="width:{100 * done:.1f}%"></div></div>
+{progress}
 <p class="status">{status}</p>
 <div class="tiles">{tiles}</div>
 {chart}

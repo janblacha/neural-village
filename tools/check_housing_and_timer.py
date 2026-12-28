@@ -106,6 +106,24 @@ class Housing(unittest.TestCase):
 
 
 class Timer(unittest.TestCase):
+    def test_resume_uses_saved_phase_without_changing_defaults(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(cfg, "TICKS_PER_YEAR", 16), \
+                patch.object(cfg, "BRAIN_PHASE", 8), contextlib.redirect_stdout(io.StringIO()):
+            args = ["--years", "1", "--out", folder, "--no-report"]
+            main(args + ["--phase", "6"])
+            path = Path(folder)
+            save = str(path / "world_seed1.sav")
+            with self.assertRaisesRegex(ValueError, "saved phase 6"):
+                Village.load(save, cfg)
+            main(args + ["--resume"])
+            data = json.loads((path / "run_seed1.json").read_text(encoding="utf-8"))
+            self.assertEqual((data["brain_phase"], data["years"]), (6, 2))
+            self.assertTrue((path / "plans_seed1_from16.jsonl.gz").is_file())
+            self.assertEqual(cfg.BRAIN_PHASE, 8)
+            main(args + ["--seed", "2"])
+            new = json.loads((path / "run_seed2.json").read_text(encoding="utf-8"))
+            self.assertEqual(new["brain_phase"], 8)
+
     def test_timed_save_report_and_resume(self):
         # A short calendar keeps this integration check cheap. Simulate the deadline
         # passing inside a year, then resume with a fresh budget and a year cap.

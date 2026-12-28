@@ -39,7 +39,9 @@ checks that they do.
 import numpy as np
 
 from . import fast
-from .prediction import WorkingMemory, Dynamics, plan
+from .prediction import WorkingMemory, Dynamics, Intentions, PHASES, plan
+
+SALIENT_KINDS = ("urgent hunger", "relief or deterioration", "child distress change", "unexpected outcome")
 
 
 class Net:
@@ -124,13 +126,17 @@ class Brains:
         n_act = sum(self.branches)
         self.N, self.I, self.A = n_slots, n_in, n_act
         self.phase = cfg.BRAIN_PHASE
-        if self.phase not in range(6) or min(cfg.WORKING_TURNS, cfg.MODEL_HIDDEN, cfg.PLAN_HORIZON,
+        if self.phase not in range(len(PHASES)) or min(cfg.WORKING_TURNS, cfg.MODEL_HIDDEN, cfg.PLAN_HORIZON,
                                             cfg.PLAN_INTERVAL, cfg.PLAN_MIN_SAMPLES, cfg.PLAN_WIDTH) < 1:
-            raise ValueError("Use phase 0–5 and positive memory, model and planning sizes")
+            raise ValueError(f"Use phase 0–{len(PHASES)-1} and positive memory, model and planning sizes")
+        if (cfg.INTENT_ERROR <= 0 or cfg.SALIENT_CAPACITY < 1 or cfg.SALIENT_REPLAY < 0
+                or not 0 <= cfg.EMERGENCY_HUNGER <= 1):
+            raise ValueError("Invalid intention, emergency or memory settings")
         if not (0 <= cfg.PLAN_WEIGHT <= 1 and 0 < cfg.MODEL_RATE <= 1 and 0 < cfg.MODEL_ERROR_RATE <= 1):
             raise ValueError("Invalid prediction rate or planning weight")
         self.memory = WorkingMemory(n_slots, n_in, branches[0], cfg) if self.phase else None
         self.model = Dynamics(n_slots, branches[0], self.memory, cfg) if self.phase >= 2 else None
+        self.intentions = Intentions(n_slots, cfg.PLAN_HORIZON) if self.phase >= 3 else None
         self.net = Net(2 * n_slots, n_in, cfg.HIDDEN, n_act)
         self.self_mask = np.zeros(n_in, np.float32)
         self.self_mask[list(self_inputs)] = 1.0
@@ -140,7 +146,10 @@ class Brains:
         self.experience = np.zeros(N, np.int64)   # own decisions made so far
 
         self.CR, self.CL = cfg.MEMORY_RECENT, cfg.MEMORY_LIFELONG
-        C, D = self.CR + self.CL, cfg.WATCH_MEMORY_SIZE
+        self.CS = cfg.SALIENT_CAPACITY if self.phase >= 6 else 0
+        self.significant = np.zeros((N, len(SALIENT_KINDS)), np.int64)
+        self.replayed = np.zeros(N, np.int64)
+        C, D = self.CR + self.CL + self.CS * len(SALIENT_KINDS), cfg.WATCH_MEMORY_SIZE
         # own experiences: slots [0, CR) hold the most recent ones, slots [CR, CR+CL) hold
         # a random sample of the villager's whole life (so old lessons are not forgotten)
         f16 = np.float16   # senses are stored compactly (they are all small numbers)
@@ -171,6 +180,9 @@ class Brains:
             self.memory.recent[s] = 0
         if self.model is not None:
             self.model.reset(s, extra_rng)
+        if self.intentions is not None:
+            self.intentions.reset(s)
+        self.significant[s] = self.replayed[s] = 0
         self.t[s] = 0
         self.experience[s] = 0
         self.r_pos[s] = self.r_count[s] = 0
@@ -225,6 +237,8 @@ class Brains:
             greedy = np.where(m, scores, -np.inf).argmax(1)
             out[:, b] = np.where(explore, random_pick, greedy)
             if b == 0:
+                if self.intentions is not None:
+                    self.intentions.choose(slots, out[:, b])
                 # Keep the actual scores, without another network pass or random draw.
                 self.main_decision = (qv[:, o:o + n], greedy, explore)
         return out
@@ -242,7 +256,21 @@ class Brains:
         lpos = np.where(filling, lc, self.rng.integers(0, CL, len(slots)))
         keep = filling | replace
         self.l_count[slots] = np.minimum(lc + 1, CL)
-        for pos, sel in ((self.r_pos[slots], np.ones(len(slots), bool)), (CR + lpos, keep)):
+        writes = [(self.r_pos[slots], np.ones(len(slots), bool)), (CR + lpos, keep)]
+        if self.CS:
+            # Separate reservoirs prevent common surprises from evicting every
+            # emergency. A transition gets one category and its unmodified reward.
+            cfg = self.cfg
+            threshold = cfg.FEELING_SCALE * cfg.SALIENT_CHANGE
+            kind = np.select([np.maximum(obs[:, 0], nxt[:, 0]) >= cfg.EMERGENCY_HUNGER,
+                              np.abs(rew[:, 1]) >= threshold, np.abs(rew[:, 0]) >= threshold,
+                              self.model.surprise[slots] >= cfg.SALIENT_SURPRISE], [0, 2, 1, 3], -1)
+            valid = kind >= 0
+            self.significant[slots[valid], kind[valid]] += 1
+            seen = self.significant[slots, kind]
+            pos = np.where(seen <= self.CS, seen - 1, (self.rng.random(len(slots))*seen).astype(int))
+            writes.append((CR + CL + kind*self.CS + pos, valid & (pos < self.CS)))
+        for pos, sel in writes:
             ss, pp = slots[sel], pos[sel]
             self.r_obs[ss, pp] = obs[sel]
             self.r_act[ss, pp] = act[sel]
@@ -287,6 +315,8 @@ class Brains:
         half = B // 2
         li = self.CR + (rng.random((k, B - half)) * np.maximum(lcnt, 1)[:, None]).astype(np.int64)
         ii[:, half:] = np.where(lcnt[:, None] > 0, li, ii[:, half:])
+        if self.CS:
+            self._replay_significant(slots, ii, w_own)
         dcnt = np.maximum(self.d_count[slots], 1)
         jj = (rng.random((k, B)) * dcnt[:, None]).astype(np.int64)
 
@@ -302,6 +332,25 @@ class Brains:
             f.learn(slots, ii, jj, w_own, w_watch, lr)
         else:
             self._learn_plain(slots, ii, jj, w_own, w_watch, lr)
+
+    def _replay_significant(self, slots, ii, w_own):
+        """Replace a bounded share of the random lifetime sample in both backends."""
+        limit = min(self.cfg.SALIENT_REPLAY, ii.shape[1] // 2)
+        if not limit:
+            return
+        counts = np.minimum(self.significant[slots], self.CS)
+        # Sample across represented categories. A lone surprising turn should
+        # not immediately dominate training, so ramp up as memories accumulate.
+        n = counts.sum(1)
+        take = np.minimum(limit, n // 8) * (w_own > 0)
+        self.replayed[slots] += take
+        weights = np.sqrt(counts).cumsum(1)
+        draw = self.rng.random((len(slots), limit)) * weights[:, -1:]
+        group = (draw[:, :, None] >= weights[:, None, :-1]).sum(2)
+        size = np.take_along_axis(counts, group, axis=1)
+        offset = (self.rng.random(size.shape)*size).astype(int)
+        sample = self.CR + self.CL + group*self.CS + offset
+        ii[:, -limit:] = np.where(np.arange(limit) < take[:, None], sample, ii[:, -limit:])
 
     BETA1, BETA2 = 0.9, 0.999    # the Adam optimiser's memory (also in fast.py)
 
